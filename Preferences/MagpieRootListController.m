@@ -333,6 +333,7 @@ static NSRegularExpression *MPTimeRegex(void) {
 @property (nonatomic, assign) long restartBaselinePid;
 @property (nonatomic, strong) NSTimer *pollTimer;
 @property (nonatomic, assign) NSTimeInterval pendingSince;
+@property (nonatomic, strong) NSTimer *heartbeatTimer;
 @end
 
 @implementation MagpieRootListController
@@ -363,11 +364,11 @@ static NSRegularExpression *MPTimeRegex(void) {
 }
 
 - (NSString *)phaseChinese:(NSString *)p {
-    if ([p isEqualToString:@"running"])    return @"运行中";
-    if ([p isEqualToString:@"starting"])   return @"启动中…";
-    if ([p isEqualToString:@"stopping"])   return @"停止中…";
+    if ([p isEqualToString:@"running"])    return @"运行中···";
+    if ([p isEqualToString:@"starting"])   return @"启动中···";
+    if ([p isEqualToString:@"stopping"])   return @"停止中···";
     if ([p isEqualToString:@"stopped"])    return @"已停止";
-    if ([p isEqualToString:@"restarting"]) return @"重启中…";
+    if ([p isEqualToString:@"restarting"]) return @"重启中···";
     return @"未知";
 }
 
@@ -413,24 +414,60 @@ static NSRegularExpression *MPTimeRegex(void) {
 
 #pragma mark 状态行（单行 + SF 心跳图标）
 
-- (id)statusText:(PSSpecifier *)__unused spec {
-    if (self.pendingPhase) return self.pendingPhase;
-
-    NSString *ph = [self currentPhase];
-    NSString *cn = [self phaseChinese:ph];
-
-    if ([ph isEqualToString:@"stopped"] || [ph isEqualToString:@"unknown"]) return cn;
-
+- (NSString *)serviceLine {
+    NSString *cn;
+    if (self.pendingPhase) {
+        cn = self.pendingPhase;
+    } else {
+        NSString *ph = [self currentPhase];
+        cn = [self phaseChinese:ph];
+        if ([ph isEqualToString:@"stopped"] || [ph isEqualToString:@"unknown"])
+            return [NSString stringWithFormat:@"服务：%@", cn];
+    }
     NSDictionary *st = [self statusDict];
     long pid = [st[@"pid"] longValue];
-    long ts = [st[@"ts"] longValue];
+    long ts  = [st[@"ts"] longValue];
     long age = ts > 0 ? (long)([[NSDate date] timeIntervalSince1970] - ts) : -1;
+    if (age < 0) age = 0;
 
-    NSMutableString *s = [NSMutableString stringWithString:cn];
-    if (![cn hasSuffix:@"…"] && ![cn hasSuffix:@"..."]) [s appendString:@"…"];
+    NSMutableString *s = [NSMutableString stringWithFormat:@"服务：%@", cn];
     if (pid > 0) [s appendFormat:@"  PID: %ld", pid];
-    if (age >= 0) [s appendFormat:@"  %ld 秒前", age];
+    if (ts > 0)  [s appendFormat:@"  %ld秒前", age];
     return s;
+}
+
+- (UITableView *)findTableView:(UIView *)root {
+    if ([root isKindOfClass:[UITableView class]]) return (UITableView *)root;
+    for (UIView *v in root.subviews) {
+        UITableView *t = [self findTableView:v];
+        if (t) return t;
+    }
+    return nil;
+}
+
+- (void)refreshServiceGroup {
+    PSSpecifier *sp = [self specifierWithID:@"serviceGroup"];
+    if (!sp) return;
+    NSString *line = [self serviceLine];
+    [sp setProperty:line forKey:@"label"];
+
+    for (UITableViewCell *c in [self findTableView:self.view].visibleCells) {
+        for (UIView *v in c.contentView.subviews) {
+            if ([v isKindOfClass:[UILabel class]] && [((UILabel *)v).text hasPrefix:@"服务"]) {
+                ((UILabel *)v).text = line;
+                return;
+            }
+        }
+    }
+    [self reloadSpecifier:sp];
+}
+
+- (void)startHeartbeat {
+    [self.heartbeatTimer invalidate];
+    __weak typeof(self) wself = self;
+    self.heartbeatTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *t) {
+        [wself refreshServiceGroup];
+    }];
 }
 
 - (id)panelText:(PSSpecifier *)__unused spec { return @"127.0.0.1:3430"; }
@@ -441,13 +478,22 @@ static NSRegularExpression *MPTimeRegex(void) {
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     [self reloadSpecifiers];
+    [self refreshServiceGroup];
     [self startPolling];
+    [self startHeartbeat];
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
     [self.pollTimer invalidate];
     self.pollTimer = nil;
+    [self.heartbeatTimer invalidate];
+    self.heartbeatTimer = nil;
+}
+
+- (void)dealloc {
+    [self.pollTimer invalidate];
+    [self.heartbeatTimer invalidate];
 }
 
 #pragma mark 开关
@@ -466,7 +512,7 @@ static NSRegularExpression *MPTimeRegex(void) {
                                                 contents:[s dataUsingEncoding:NSUTF8StringEncoding]
                                               attributes:@{NSFilePosixPermissions: @0666}];
     }
-    self.pendingPhase = on ? @"启动中…" : @"停止中…";
+    self.pendingPhase = on ? @"启动中···" : @"停止中···";
     self.pendingRestart = NO;
     self.pendingSince = [[NSDate date] timeIntervalSince1970];
     [self reloadSpecifiers];
@@ -481,7 +527,7 @@ static NSRegularExpression *MPTimeRegex(void) {
     self.restartBaselinePid = [st[@"pid"] longValue];
     [[NSFileManager defaultManager] createFileAtPath:RESTART_FILE contents:[NSData data] attributes:nil];
     self.pendingRestart = YES;
-    self.pendingPhase = @"重启中…";
+    self.pendingPhase = @"重启中···";
     self.pendingSince = [[NSDate date] timeIntervalSince1970];
     [self reloadSpecifiers];
     [self startPolling];

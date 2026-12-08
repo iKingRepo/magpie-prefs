@@ -6,7 +6,7 @@
 
 // 探针：bundle 被 dlopen 时写标记，便于自动验证是否加载成功
 __attribute__((constructor)) static void magpie_prefs_ctor(void) {
-    CFPreferencesSetAppValue(CFSTR("prefsLoaded"), @([[NSDate date] timeIntervalSince1970]), CFSTR("com.yetone.magpie.prefs"));
+    CFPreferencesSetAppValue(CFSTR("prefsLoaded"), (__bridge CFPropertyListRef)@([[NSDate date] timeIntervalSince1970]), CFSTR("com.yetone.magpie.prefs"));
     CFPreferencesAppSynchronize(CFSTR("com.yetone.magpie.prefs"));
     NSString *p = @"/var/mobile/Library/Preferences/magpie_prefs_loaded.txt";
     NSString *s = [NSString stringWithFormat:@"loaded %.0f\n", [[NSDate date] timeIntervalSince1970]];

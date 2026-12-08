@@ -14,6 +14,8 @@
 #define PANEL_URL     @"http://127.0.0.1:3430/?k=magpieios2026key"
 #define MAX_LINES     600
 
+#pragma mark - 日志查看器
+
 static NSRegularExpression *MPTimeRegex(void) {
     static NSRegularExpression *re;
     static dispatch_once_t once;
@@ -32,7 +34,6 @@ static NSRegularExpression *MPTimeRegex(void) {
 @property (nonatomic, strong) UITextView *textView;
 @property (nonatomic, strong) UISegmentedControl *segment;
 @property (nonatomic, assign) BOOL errorsOnly;
-@property (nonatomic, strong) UIButton *filterButton;
 @end
 
 @implementation MPLogViewController
@@ -57,18 +58,19 @@ static NSRegularExpression *MPTimeRegex(void) {
                                                       target:self
                                                       action:@selector(close)];
 
-    self.textView = [[UITextView alloc] initWithFrame:self.view.bounds];
-    self.textView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.textView = [[UITextView alloc] initWithFrame:CGRectZero];
     self.textView.editable = NO;
     self.textView.alwaysBounceVertical = YES;
     self.textView.backgroundColor = [UIColor secondarySystemBackgroundColor];
     self.textView.textContainerInset = UIEdgeInsetsMake(10, 10, 20, 10);
     [self.view addSubview:self.textView];
 
-    UIToolbar *tb = [[UIToolbar alloc] initWithFrame:CGRectMake(0, CGRectGetHeight(self.view.bounds) - 44,
-                                                               CGRectGetWidth(self.view.bounds), 44)];
-    tb.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleTopMargin;
+    UIToolbar *tb = [[UIToolbar alloc] initWithFrame:CGRectZero];
     tb.items = @[
+        [[UIBarButtonItem alloc] initWithTitle:@"清空日志" style:UIBarButtonItemStylePlain
+                                        target:self action:@selector(clearLogs)],
+        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace
+                                                      target:nil action:nil],
         [[UIBarButtonItem alloc] initWithTitle:@"复制全部" style:UIBarButtonItemStylePlain
                                         target:self action:@selector(copyAll)],
         [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace
@@ -77,8 +79,20 @@ static NSRegularExpression *MPTimeRegex(void) {
                                         target:self action:@selector(reloadText)],
     ];
     [self.view addSubview:tb];
-    self.textView.frame = CGRectMake(0, 0, CGRectGetWidth(self.view.bounds),
-                                     CGRectGetHeight(self.view.bounds) - 44);
+
+    self.textView.translatesAutoresizingMaskIntoConstraints = NO;
+    tb.translatesAutoresizingMaskIntoConstraints = NO;
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [self.textView.topAnchor constraintEqualToAnchor:safe.topAnchor],
+        [self.textView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [self.textView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [self.textView.bottomAnchor constraintEqualToAnchor:tb.topAnchor],
+        [tb.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [tb.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [tb.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],
+        [tb.heightAnchor constraintEqualToConstant:44],
+    ]];
 
     [self reloadText];
 }
@@ -114,15 +128,15 @@ static NSRegularExpression *MPTimeRegex(void) {
     tmv.tm_sec  = (int)[[line substringWithRange:[m rangeAtIndex:6]] integerValue];
     time_t epoch = timegm(&tmv);
     *outRange = [m rangeAtIndex:0];
-    if (epoch < (time_t)self.tzSwitchEpoch) {
+    if (self.tzSwitchEpoch > 0 && epoch < (time_t)self.tzSwitchEpoch) {
         struct tm out;
         time_t shifted = epoch + 8 * 3600;
         gmtime_r(&shifted, &out);
         char buf[32];
-        strftime(buf, sizeof(buf), "%Y/%m/%d %H:%M:%S", &out);
+        strftime(buf, sizeof(buf), "%m-%d %H:%M:%S", &out);
         return [NSString stringWithUTF8String:buf];
     }
-    return [line substringWithRange:[m rangeAtIndex:0]];
+    return nil;
 }
 
 - (BOOL)lineIsError:(NSString *)line {
@@ -140,12 +154,10 @@ static NSRegularExpression *MPTimeRegex(void) {
     NSString *ts = [self localizedTimestampOfLine:raw range:&tsRange];
     NSString *rest = raw;
     if (ts) {
-        NSAttributedString *tsAttr = [[NSAttributedString alloc] initWithString:[ts stringByAppendingString:@"  "]
-                                                                    attributes:@{
-            NSFontAttributeName: mono,
-            NSForegroundColorAttributeName: [UIColor tertiaryLabelColor]
-        }];
-        [out appendAttributedString:tsAttr];
+        [out appendAttributedString:[[NSAttributedString alloc] initWithString:
+            [NSString stringWithFormat:@"%@  ", ts]
+            attributes:@{NSFontAttributeName: mono,
+                         NSForegroundColorAttributeName: [UIColor tertiaryLabelColor]}]];
         rest = [raw substringFromIndex:NSMaxRange(tsRange)];
         if ([rest hasPrefix:@" "]) rest = [rest substringFromIndex:1];
     }
@@ -219,6 +231,22 @@ static NSRegularExpression *MPTimeRegex(void) {
     [UIPasteboard generalPasteboard].string = text ?: @"";
 }
 
+- (void)clearLogs {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"清空日志"
+                                                              message:@"将删除 daemon.log 与 proxy.log，不可恢复。"
+                                                       preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) wself = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"清空" style:UIAlertActionStyleDestructive
+                                          handler:^(__unused UIAlertAction *a) {
+        NSFileManager *fm = [NSFileManager defaultManager];
+        [fm removeItemAtPath:DAEMON_LOG error:NULL];
+        [fm removeItemAtPath:PROXY_LOG error:NULL];
+        [wself reloadText];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
 @end
 
 #pragma mark - 设置面板
@@ -229,6 +257,7 @@ static NSRegularExpression *MPTimeRegex(void) {
 @property (nonatomic, assign) long restartBaselinePid;
 @property (nonatomic, strong) NSTimer *pollTimer;
 @property (nonatomic, assign) NSTimeInterval pendingSince;
+@property (nonatomic, strong) UIImageView *heartView;
 @end
 
 @implementation MagpieRootListController
@@ -276,19 +305,108 @@ static NSRegularExpression *MPTimeRegex(void) {
         cached = [self loadSpecifiersFromPlistName:@"Root" target:self];
         @try { [self setValue:cached forKey:@"_specifiers"]; } @catch (__unused NSException *e) {}
     }
-    [self syncRestartButton:cached];
+    [self decorateStatusRow];
+    [self syncRestartButton];
     return cached;
 }
 
-- (void)syncRestartButton:(NSArray *)specs {
-    BOOL on = ![self isRestarting];
-    for (PSSpecifier *sp in specs) {
-        NSString *label = [sp propertyForKey:@"label"];
-        if (label && [label isEqualToString:@"重启网关服务"]) {
-            [sp setProperty:@(on) forKey:@"enabled"];
+- (NSArray *)cachedSpecs {
+    NSArray *a = nil;
+    @try { a = [self valueForKey:@"_specifiers"]; } @catch (__unused NSException *e) {}
+    return a ?: @[];
+}
+
+- (PSSpecifier *)specifierWithID:(NSString *)ident {
+    for (PSSpecifier *sp in [self cachedSpecs]) {
+        NSString *i = [sp propertyForKey:@"id"];
+        if (i && [i isEqualToString:ident]) return sp;
+    }
+    return nil;
+}
+
+- (PSSpecifier *)specifierWithLabel:(NSString *)label {
+    for (PSSpecifier *sp in [self cachedSpecs]) {
+        NSString *l = [sp propertyForKey:@"label"];
+        if (l && [l isEqualToString:label]) return sp;
+    }
+    return nil;
+}
+
+- (UITableView *)findTableView:(UIView *)root {
+    if ([root isKindOfClass:[UITableView class]]) return (UITableView *)root;
+    for (UIView *v in root.subviews) {
+        UITableView *t = [self findTableView:v];
+        if (t) return t;
+    }
+    return nil;
+}
+
+- (void)syncRestartButton {
+    PSSpecifier *rst = [self specifierWithLabel:@"重启服务"];
+    if (rst) [rst setProperty:@(![self isRestarting]) forKey:@"enabled"];
+}
+
+#pragma mark 状态行（单行 + SF 心跳图标）
+
+- (void)decorateStatusRow {
+    if (!self.heartView) {
+        self.heartView = [[UIImageView alloc] initWithFrame:CGRectMake(0, 0, 18, 18)];
+        self.heartView.contentMode = UIViewContentModeScaleAspectFit;
+        self.heartView.tintColor = [UIColor secondaryLabelColor];
+    }
+    UIImage *img = [UIImage systemImageNamed:@"heart.fill"];
+    if (!img) {
+        img = [UIImage systemImageNamed:@"heart"];
+    }
+    self.heartView.image = img;
+    [self.heartView sizeToFit];
+
+    UITableView *tv = [self findTableView:self.view];
+    if (!tv) return;
+    NSArray<UITableViewCell *> *visible = tv.visibleCells;
+    for (UITableViewCell *cell in visible) {
+        UILabel *label = nil;
+        for (UIView *v in cell.contentView.subviews) {
+            if ([v isKindOfClass:[UILabel class]]) { label = (UILabel *)v; break; }
         }
+        if (!label || ![label.text isEqualToString:@"状态"]) continue;
+        cell.accessoryView = self.heartView;
     }
 }
+
+- (id)statusText:(PSSpecifier *)__unused spec {
+    if (self.pendingPhase) return self.pendingPhase;
+
+    NSString *ph = [self currentPhase];
+    NSString *cn = [self phaseChinese:ph];
+
+    if ([ph isEqualToString:@"stopped"] || [ph isEqualToString:@"unknown"]) return cn;
+
+    NSDictionary *st = [self statusDict];
+    long pid = [st[@"pid"] longValue];
+    long ts = [st[@"ts"] longValue];
+    long age = ts > 0 ? (long)([[NSDate date] timeIntervalSince1970] - ts) : -1;
+
+    NSMutableString *s = [NSMutableString stringWithString:cn];
+    if (pid > 0) [s appendFormat:@"  PID %ld", pid];
+    if (age >= 0) [s appendFormat:@"  %ld 秒前", age];
+
+    UIColor *c = [UIColor labelColor];
+    if ([ph isEqualToString:@"running"]) {
+        c = age > 5 ? [UIColor systemOrangeColor] : [UIColor systemGreenColor];
+    } else if ([ph isEqualToString:@"stopped"]) {
+        c = [UIColor secondaryLabelColor];
+    } else {
+        c = [UIColor systemOrangeColor];
+    }
+    self.heartView.tintColor = c;
+    return s;
+}
+
+- (id)panelText:(PSSpecifier *)__unused spec { return @"127.0.0.1:3430"; }
+- (id)gatewayText:(PSSpecifier *)__unused spec { return @"127.0.0.1:3425"; }
+
+#pragma mark 生命周期
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
@@ -296,32 +414,18 @@ static NSRegularExpression *MPTimeRegex(void) {
     [self startPolling];
 }
 
+- (void)reloadSpecifiers {
+    [super reloadSpecifiers];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self decorateStatusRow];
+        [self syncRestartButton];
+    });
+}
+
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
     [self.pollTimer invalidate];
     self.pollTimer = nil;
-}
-
-#pragma mark 状态行
-
-- (id)phaseText:(PSSpecifier *)__unused spec {
-    if (self.pendingPhase) return self.pendingPhase;
-    return [self phaseChinese:[self currentPhase]];
-}
-
-- (id)pidText:(PSSpecifier *)__unused spec {
-    NSDictionary *st = [self statusDict];
-    long pid = [st[@"pid"] longValue];
-    return pid > 0 ? [NSString stringWithFormat:@"%ld", pid] : @"—";
-}
-
-- (id)heartbeatText:(PSSpecifier *)__unused spec {
-    NSDictionary *st = [self statusDict];
-    if (!st) return @"未知";
-    long ts = [st[@"ts"] longValue];
-    if (ts <= 0) return @"未知";
-    long age = (long)([[NSDate date] timeIntervalSince1970] - ts);
-    return [NSString stringWithFormat:@"%ld 秒前", age < 0 ? 0 : age];
 }
 
 #pragma mark 开关
@@ -379,9 +483,7 @@ static NSRegularExpression *MPTimeRegex(void) {
 
     BOOL settled = NO;
     if (self.pendingRestart) {
-        if ([ph isEqualToString:@"running"] && pid > 0 && pid != self.restartBaselinePid) {
-            settled = YES;
-        }
+        if ([ph isEqualToString:@"running"] && pid > 0 && pid != self.restartBaselinePid) settled = YES;
     } else if (self.pendingPhase) {
         BOOL wantOn = [[self flagValue] isEqualToString:@"1"];
         if (wantOn && [ph isEqualToString:@"running"]) settled = YES;
@@ -393,13 +495,10 @@ static NSRegularExpression *MPTimeRegex(void) {
     }
 
     if (settled || now - self.pendingSince > 30) {
-        self.pendingPhase = settled ? nil : @"超时（请查看日志）";
+        self.pendingPhase = nil;
         self.pendingRestart = NO;
         [timer invalidate];
         self.pollTimer = nil;
-        if (!settled) {
-            self.pendingPhase = nil;
-        }
     }
     [self reloadSpecifiers];
 }
@@ -425,21 +524,6 @@ static NSRegularExpression *MPTimeRegex(void) {
     vc.logTitles = @[@"接口", @"代理"];
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
     [self presentViewController:nav animated:YES completion:nil];
-}
-
-- (void)clearLogs:(PSSpecifier *)__unused spec {
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"清空日志"
-                                                              message:@"将删除 daemon.log 与 proxy.log，不可恢复。"
-                                                       preferredStyle:UIAlertControllerStyleAlert];
-    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"清空" style:UIAlertActionStyleDestructive
-                                          handler:^(__unused UIAlertAction *a) {
-        NSFileManager *fm = [NSFileManager defaultManager];
-        [fm removeItemAtPath:DAEMON_LOG error:NULL];
-        [fm removeItemAtPath:PROXY_LOG error:NULL];
-        [self reloadSpecifiers];
-    }]];
-    [self presentViewController:ac animated:YES completion:nil];
 }
 
 @end

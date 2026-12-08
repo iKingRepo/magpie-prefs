@@ -9,6 +9,7 @@
 - (void)reloadSpecifiers;
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier;
 - (NSArray *)loadSpecifiersFromPlistName:(NSString *)name target:(id)target;
+- (PSSpecifier *)specifierAtIndexPath:(NSIndexPath *)indexPath;
 @end
 
 @interface PSSpecifier : NSObject

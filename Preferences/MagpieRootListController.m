@@ -458,27 +458,34 @@ static NSRegularExpression *MPTimeRegex(void) {
     [fh closeFile];
 }
 
+- (UILabel *)firstLabelIn:(UIView *)root {
+    if ([root isKindOfClass:[UILabel class]]) return (UILabel *)root;
+    for (UIView *v in root.subviews) {
+        UILabel *l = [self firstLabelIn:v];
+        if (l) return l;
+    }
+    return nil;
+}
+
 - (void)refreshServiceGroup {
     PSSpecifier *sp = [self specifierWithID:@"serviceGroup"];
-    NSString *line = [self serviceLine];
-    [self dbg:[NSString stringWithFormat:@"refresh sp=%@ line=%@ cells=%lu",
-               sp ? @"Y" : @"N", line, (unsigned long)[self findTableView:self.view].visibleCells.count]];
     if (!sp) return;
+    NSString *line = [self serviceLine];
     [sp setProperty:line forKey:@"label"];
 
-    for (UITableViewCell *c in [self findTableView:self.view].visibleCells) {
-        NSMutableArray *labels = [NSMutableArray array];
-        UILabel *tl = c.textLabel;
-        if (tl) [labels addObject:tl];
-        for (UIView *v in c.contentView.subviews) {
-            if ([v isKindOfClass:[UILabel class]] && v != tl) [labels addObject:v];
-        }
-        for (UILabel *l in labels) {
-            [self dbg:[NSString stringWithFormat:@"  cell=%@ label=%@", NSStringFromClass([c class]), l.text]];
-            if ([l.text hasPrefix:@"服务"]) { l.text = line; return; }
-        }
+    UITableView *tv = [self findTableView:self.view];
+    if (!tv) return;
+
+    BOOL painted = NO;
+    for (NSInteger i = 0; i < [tv numberOfSections]; i++) {
+        UIView *hv = [tv headerViewForSection:i];
+        UILabel *l = hv ? [self firstLabelIn:hv] : nil;
+        if (l && [l.text hasPrefix:@"服务"]) { l.text = line; painted = YES; break; }
     }
-    [self reloadSpecifier:sp];
+    if (!painted) {
+        [self dbg:[NSString stringWithFormat:@"header miss, sections=%ld", (long)[tv numberOfSections]]];
+        [self reloadSpecifier:sp];
+    }
 }
 
 - (void)startHeartbeat {

@@ -1,0 +1,23 @@
+name: probe
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Linux probe
+        run: |
+          uname -a
+          clang --version || true
+
+  mac:
+    runs-on: macos-latest
+    steps:
+      - name: macOS probe
+        run: |
+          uname -a
+          xcodebuild -version || true

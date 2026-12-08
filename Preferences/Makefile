@@ -9,6 +9,7 @@ MagpiePrefs_FILES = MagpieRootListController.m
 MagpiePrefs_INSTALL_PATH = /Library/PreferenceBundles
 MagpiePrefs_FRAMEWORKS = UIKit Foundation
 MagpiePrefs_CFLAGS = -fobjc-arc -Wno-deprecated-declarations
+MagpiePrefs_LDFLAGS = -undefined dynamic_lookup
 MagpiePrefs_RESOURCE_DIRS = Resources
 
 include $(THEOS_MAKE_PATH)/bundle.mk

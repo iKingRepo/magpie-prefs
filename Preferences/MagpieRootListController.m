@@ -334,6 +334,7 @@ static NSRegularExpression *MPTimeRegex(void) {
 @property (nonatomic, strong) NSTimer *pollTimer;
 @property (nonatomic, assign) NSTimeInterval pendingSince;
 @property (nonatomic, copy) NSString *lastServiceLine;
+@property (nonatomic, assign) BOOL didInitialLoad;
 @property (nonatomic, strong) NSTimer *heartbeatTimer;
 @end
 
@@ -509,7 +510,11 @@ static NSRegularExpression *MPTimeRegex(void) {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    [self reloadSpecifiers];
+    if (!self.didInitialLoad) {
+        self.didInitialLoad = YES;
+        [self reloadSpecifiers];
+    }
+    self.lastServiceLine = nil;
     [self refreshServiceGroup];
     [self startPolling];
     [self startHeartbeat];

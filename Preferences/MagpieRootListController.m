@@ -445,19 +445,6 @@ static NSRegularExpression *MPTimeRegex(void) {
     return nil;
 }
 
-- (void)dbg:(NSString *)msg {
-    NSString *path = @"/var/mobile/Library/Magpie/logs/prefs-debug.log";
-    NSString *line = [NSString stringWithFormat:@"%@ %@\n", [NSDate date], msg];
-    NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
-    if (!fh) {
-        [[NSFileManager defaultManager] createFileAtPath:path contents:nil attributes:nil];
-        fh = [NSFileHandle fileHandleForWritingAtPath:path];
-    }
-    [fh seekToEndOfFile];
-    [fh writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
-    [fh closeFile];
-}
-
 - (UILabel *)firstLabelIn:(UIView *)root {
     if ([root isKindOfClass:[UILabel class]]) return (UILabel *)root;
     for (UIView *v in root.subviews) {
@@ -484,27 +471,13 @@ static NSRegularExpression *MPTimeRegex(void) {
             l.text = line;
             l.numberOfLines = 1;
             l.lineBreakMode = NSLineBreakByClipping;
-            CGRect f = l.frame;
-            f.size.width = hv.bounds.size.width - 32.0;
-            l.frame = f;
-            [l sizeToFit];
-            f = l.frame;
-            f.origin.x = 16.0;
-            f.size.width = hv.bounds.size.width - 32.0;
-            l.frame = f;
+            CGFloat w = hv.bounds.size.width - 32.0;
+            if (w > 0) l.frame = CGRectMake(16.0, l.frame.origin.y, w, l.frame.size.height);
             painted = YES;
             break;
         }
     }
-    if (!painted) {
-        [self dbg:[NSString stringWithFormat:@"header miss, sections=%ld", (long)[tv numberOfSections]]];
-        [self reloadSpecifier:sp];
-    } else {
-        UIView *hv = [tv headerViewForSection:0];
-        UILabel *l = [self firstLabelIn:hv];
-        [self dbg:[NSString stringWithFormat:@"hit section0 frame=%@ hv=%@ text=%@",
-                   NSStringFromCGRect(l.frame), NSStringFromCGRect(hv.frame), l.text]];
-    }
+    if (!painted) [self reloadSpecifier:sp];
 }
 
 - (void)startHeartbeat {

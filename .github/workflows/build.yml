@@ -24,15 +24,20 @@ jobs:
           mkdir -p build out/Library/PreferenceBundles/MagpiePrefs.bundle
           mkdir -p out/Library/PreferenceLoader/Preferences
 
-          xcrun --sdk iphoneos clang \
-            -arch arm64e \
-            -miphoneos-version-min=15.0 \
-            -isysroot "$SDK" \
-            -fobjc-arc -bundle \
-            -framework UIKit -framework Foundation \
-            -Wl,-undefined,dynamic_lookup \
-            prefs/MagpieRootListController.m \
-            -o build/MagpiePrefs
+          for arch in arm64 arm64e; do
+            xcrun --sdk iphoneos clang \
+              -arch "$arch" \
+              -miphoneos-version-min=15.0 \
+              -isysroot "$SDK" \
+              -fobjc-arc -bundle \
+              -framework UIKit -framework Foundation \
+              -Wl,-undefined,dynamic_lookup \
+              prefs/MagpieRootListController.m \
+              -o "build/MagpiePrefs.$arch"
+          done
+
+          lipo -create -output build/MagpiePrefs \
+            build/MagpiePrefs.arm64 build/MagpiePrefs.arm64e
 
           otool -hv build/MagpiePrefs
 

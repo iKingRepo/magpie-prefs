@@ -1,4 +1,4 @@
-name: build-magpie-prefs
+name: build
 
 on:
   workflow_dispatch:
@@ -9,54 +9,45 @@ jobs:
   build:
     runs-on: macos-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Show Xcode
-        run: |
-          xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-path
-
-      - name: Build arm64e bundle
+      - name: Install Theos
         run: |
           set -euxo pipefail
-          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
-          mkdir -p build out/Library/PreferenceBundles/MagpiePrefs.bundle
-          mkdir -p out/Library/PreferenceLoader/Preferences
+          git clone --recursive --depth 1 https://github.com/theos/theos.git "$HOME/theos"
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          echo "$HOME/theos/bin" >> "$GITHUB_PATH"
 
-          for arch in arm64 arm64e; do
-            xcrun --sdk iphoneos clang \
-              -arch "$arch" \
-              -miphoneos-version-min=15.0 \
-              -isysroot "$SDK" \
-              -fobjc-arc -bundle \
-              -framework UIKit -framework Foundation \
-              -Wl,-undefined,dynamic_lookup \
-              prefs/MagpieRootListController.m \
-              -o "build/MagpiePrefs.$arch"
-          done
+      - name: Install ldid
+        run: brew install ldid || true
 
-          lipo -create -output build/MagpiePrefs \
-            build/MagpiePrefs.arm64 build/MagpiePrefs.arm64e
+      - name: Build
+        run: |
+          set -euxo pipefail
+          make -C Preferences clean package messages=yes 2>&1 | tee build.log
 
-          otool -hv build/MagpiePrefs
+      - name: Verify Mach-O filetype (must be DYLIB)
+        run: |
+          set -euxo pipefail
+          BIN=$(find Preferences/.theos -type f -name MagpiePrefs | head -1)
+          echo "binary: $BIN"
+          python3 tools/macho_filetype.py "$BIN"
 
-          cp build/MagpiePrefs prefs/Info.plist prefs/Root.plist \
-             out/Library/PreferenceBundles/MagpiePrefs.bundle/
-          cp prefs/Magpie.plist \
-             out/Library/PreferenceLoader/Preferences/Magpie.plist
-          ln -s / out/Library/PreferenceBundles/MagpiePrefs.bundle/.jbroot
+      - name: Pack bundle for direct install
+        run: |
+          set -euxo pipefail
+          mkdir -p out
+          B=$(find Preferences/.theos -type d -name 'MagpiePrefs.bundle' | head -1)
+          echo "bundle: $B"
+          cp -R "$B" out/
+          ls -la out
+          tar -czf MagpiePrefs.bundle.tar.gz -C out .
 
-          brew install ldid || true
-          if command -v ldid >/dev/null 2>&1; then
-            ldid -S out/Library/PreferenceBundles/MagpiePrefs.bundle/MagpiePrefs
-          fi
-
-          tar -czf MagpiePrefs.tar.gz -C out .
-          ls -lh MagpiePrefs.tar.gz
-
-      - name: Upload artifact
+      - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: MagpiePrefs
-          path: MagpiePrefs.tar.gz
+          name: magpie-prefs-build
+          path: |
+            Preferences/packages/*.deb
+            MagpiePrefs.bundle.tar.gz
+            build.log

@@ -20,7 +20,7 @@ __attribute__((constructor)) static void magpie_prefs_ctor(void) {
 #define RESTART_FILE @"/var/mobile/Library/Magpie/restart"
 #define GW_JSON      @"/var/mobile/Library/Magpie/.config/magpie/gateway.json"
 #define VERSION_FILE @"/var/mobile/Library/Magpie/VERSION"
-#define PANEL_URL    @"http://127.0.0.1:3430/?k=magpieios2026key"
+#define PANEL_URL    @"http://127.0.0.1:3430/"
 
 @interface MagpieRootListController : PSListController
 @property (nonatomic, strong) NSArray *cachedSpecs;

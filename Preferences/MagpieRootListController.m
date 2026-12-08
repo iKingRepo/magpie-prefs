@@ -101,7 +101,7 @@
     return @([[self flagValue] isEqualToString:@"1"]);
 }
 
-- (void)setMagpieEnabled:(id)value specifier:(PSSpecifier *)specifier {
+- (void)setMagpieEnabled:(id)value specifier:(PSSpecifier *)__unused specifier {
     BOOL on = [value boolValue];
     NSString *s = on ? @"1" : @"0";
     NSError *err = nil;
@@ -111,8 +111,6 @@
                                                 contents:[s dataUsingEncoding:NSUTF8StringEncoding]
                                               attributes:@{NSFilePosixPermissions: @0666}];
     }
-    [super setPreferenceValue:value specifier:specifier];
-
     [self alertTitle:(on ? @"已开启" : @"已关闭")
              message:(on ? @"网关将在 3 秒内启动，状态行会自动刷新。"
                         : @"网关将在 3 秒内停止，状态行会自动刷新。")];

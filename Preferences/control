@@ -1,0 +1,9 @@
+Package: com.yetone.magpie.prefs
+Name: Magpie Preferences
+Depends: mobilesubstrate, preferenceloader, firmware (>= 15.0)
+Version: 0.1.5868
+Architecture: iphoneos-arm64
+Description: Magpie 网关的 Settings 入口 — 启停网关、查看状态、打开网页面板、重启服务。
+Maintainer: JK
+Author: JK
+Section: Tweaks

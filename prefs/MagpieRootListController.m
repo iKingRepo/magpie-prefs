@@ -24,6 +24,14 @@ __attribute__((constructor)) static void magpie_prefs_ctor(void) {
     self.title = @"Magpie";
 }
 
+- (NSArray *)specifiers {
+    NSArray *s = [super specifiers];
+    if (s.count == 0) {
+        s = [self loadSpecifiersFromPlistName:@"Root" target:self];
+    }
+    return s;
+}
+
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier {
     [super setPreferenceValue:value specifier:specifier];
 

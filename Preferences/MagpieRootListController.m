@@ -342,6 +342,7 @@ static NSRegularExpression *MPTimeRegex(void) {
 @property (nonatomic, copy) NSString *lastServiceLine;
 @property (nonatomic, copy) NSString *lastFooter;
 @property (nonatomic, assign) int footerTick;
+@property (nonatomic, assign) NSTimeInterval statusVisibleUntil;
 @end
 
 @implementation MagpieRootListController
@@ -423,6 +424,11 @@ static NSRegularExpression *MPTimeRegex(void) {
 #pragma mark 状态行（单行 + SF 心跳图标）
 
 - (NSString *)serviceLine {
+    // 非操作期间（且已过展示期）只显示「服务」
+    if (!self.pendingPhase && !self.pendingRestart) {
+        if (self.statusVisibleUntil <= 0) return @"服务";
+        if ([[NSDate date] timeIntervalSince1970] > self.statusVisibleUntil) return @"服务";
+    }
     NSString *cn;
     if (self.pendingPhase) {
         cn = self.pendingPhase;
@@ -555,9 +561,12 @@ static NSRegularExpression *MPTimeRegex(void) {
                                               attributes:@{NSFilePosixPermissions: @0666}];
     }
     self.pendingPhase = on ? @"启动中···" : @"停止中···";
+    self.statusVisibleUntil = [[NSDate date] timeIntervalSince1970] + 90;
     self.pendingRestart = NO;
     self.pendingSince = [[NSDate date] timeIntervalSince1970];
+    self.lastServiceLine = nil;
     [self reloadSpecifiers];
+    [self refreshServiceGroup];
     [self startPolling];
 }
 
@@ -570,8 +579,11 @@ static NSRegularExpression *MPTimeRegex(void) {
     [[NSFileManager defaultManager] createFileAtPath:RESTART_FILE contents:[NSData data] attributes:nil];
     self.pendingRestart = YES;
     self.pendingPhase = @"重启中···";
+    self.statusVisibleUntil = [[NSDate date] timeIntervalSince1970] + 90;
     self.pendingSince = [[NSDate date] timeIntervalSince1970];
+    self.lastServiceLine = nil;
     [self reloadSpecifiers];
+    [self refreshServiceGroup];
     [self startPolling];
 }
 
@@ -607,6 +619,7 @@ static NSRegularExpression *MPTimeRegex(void) {
     if (settled || now - self.pendingSince > 30) {
         self.pendingPhase = nil;
         self.pendingRestart = NO;
+        self.statusVisibleUntil = now + 3;      // 稳定后再展示 3 秒
         [timer invalidate];
         self.pollTimer = nil;
     }
@@ -666,18 +679,18 @@ static NSRegularExpression *MPTimeRegex(void) {
     NSString *ver = st[@"version"] ?: @"magpie 未知";
     ver = [ver stringByReplacingOccurrencesOfString:@"magpie " withString:@""];
 
+    // 逐端口显示在线状态：3425 网关 / 3430 面板 / 3431 内部
+    struct { int port; const char *name; } list[3] = {{3425, "网关"}, {3430, "面板"}, {3431, "内部"}};
+    NSMutableString *ports = [NSMutableString string];
     int up = 0;
-    int ports[3] = {3425, 3430, 3431};
-    for (int i = 0; i < 3; i++) if ([self portOpen:ports[i]]) up++;
+    for (int i = 0; i < 3; i++) {
+        BOOL ok = [self portOpen:list[i].port];
+        if (ok) up++;
+        if (i) [ports appendString:@"   "];
+        [ports appendFormat:@"%s %d %@", list[i].name, list[i].port, ok ? @"●" : @"○"];
+    }
 
-    NSString *ph = [self currentPhase];
-    NSString *daemon;
-    if ([ph isEqualToString:@"running"])      daemon = @"● 运行中";
-    else if ([ph isEqualToString:@"stopped"]) daemon = @"○ 已停止";
-    else if ([ph isEqualToString:@"unknown"]) daemon = @"○ 未加载";
-    else                                      daemon = @"● 过渡中";
-
-    return [NSString stringWithFormat:@"Magpie %@\n守护进程 %@ · 端口 %d/3 在线", ver, daemon, up];
+    return [NSString stringWithFormat:@"Magpie %@\n%@\n%d/3 在线", ver, ports, up];
 }
 
 - (void)refreshAboutFooter {

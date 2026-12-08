@@ -2,9 +2,12 @@
 #import <Foundation/Foundation.h>
 
 // 最小化声明：运行时由 Preferences 框架提供，不在编译期链接
+@class PSSpecifier;
+
 @interface PSListController : UIViewController
 - (NSArray *)specifiers;
 - (void)reloadSpecifiers;
+- (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier;
 @end
 
 @interface PSSpecifier : NSObject

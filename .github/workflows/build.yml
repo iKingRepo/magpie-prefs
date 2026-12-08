@@ -41,7 +41,7 @@ jobs:
 
           otool -hv build/MagpiePrefs
 
-          cp build/MagpiePrefs prefs/Info.plist \
+          cp build/MagpiePrefs prefs/Info.plist prefs/Root.plist \
              out/Library/PreferenceBundles/MagpiePrefs.bundle/
           cp prefs/Magpie.plist \
              out/Library/PreferenceLoader/Preferences/Magpie.plist

@@ -445,18 +445,37 @@ static NSRegularExpression *MPTimeRegex(void) {
     return nil;
 }
 
+- (void)dbg:(NSString *)msg {
+    NSString *path = @"/var/mobile/Library/Magpie/logs/prefs-debug.log";
+    NSString *line = [NSString stringWithFormat:@"%@ %@\n", [NSDate date], msg];
+    NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
+    if (!fh) {
+        [[NSFileManager defaultManager] createFileAtPath:path contents:nil attributes:nil];
+        fh = [NSFileHandle fileHandleForWritingAtPath:path];
+    }
+    [fh seekToEndOfFile];
+    [fh writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
+    [fh closeFile];
+}
+
 - (void)refreshServiceGroup {
     PSSpecifier *sp = [self specifierWithID:@"serviceGroup"];
-    if (!sp) return;
     NSString *line = [self serviceLine];
+    [self dbg:[NSString stringWithFormat:@"refresh sp=%@ line=%@ cells=%lu",
+               sp ? @"Y" : @"N", line, (unsigned long)[self findTableView:self.view].visibleCells.count]];
+    if (!sp) return;
     [sp setProperty:line forKey:@"label"];
 
     for (UITableViewCell *c in [self findTableView:self.view].visibleCells) {
+        NSMutableArray *labels = [NSMutableArray array];
+        UILabel *tl = c.textLabel;
+        if (tl) [labels addObject:tl];
         for (UIView *v in c.contentView.subviews) {
-            if ([v isKindOfClass:[UILabel class]] && [((UILabel *)v).text hasPrefix:@"服务"]) {
-                ((UILabel *)v).text = line;
-                return;
-            }
+            if ([v isKindOfClass:[UILabel class]] && v != tl) [labels addObject:v];
+        }
+        for (UILabel *l in labels) {
+            [self dbg:[NSString stringWithFormat:@"  cell=%@ label=%@", NSStringFromClass([c class]), l.text]];
+            if ([l.text hasPrefix:@"服务"]) { l.text = line; return; }
         }
     }
     [self reloadSpecifier:sp];

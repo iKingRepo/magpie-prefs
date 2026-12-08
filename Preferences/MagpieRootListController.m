@@ -480,11 +480,30 @@ static NSRegularExpression *MPTimeRegex(void) {
     for (NSInteger i = 0; i < [tv numberOfSections]; i++) {
         UIView *hv = [tv headerViewForSection:i];
         UILabel *l = hv ? [self firstLabelIn:hv] : nil;
-        if (l && [l.text hasPrefix:@"服务"]) { l.text = line; painted = YES; break; }
+        if (l && [l.text hasPrefix:@"服务"]) {
+            l.text = line;
+            l.numberOfLines = 1;
+            l.lineBreakMode = NSLineBreakByClipping;
+            CGRect f = l.frame;
+            f.size.width = hv.bounds.size.width - 32.0;
+            l.frame = f;
+            [l sizeToFit];
+            f = l.frame;
+            f.origin.x = 16.0;
+            f.size.width = hv.bounds.size.width - 32.0;
+            l.frame = f;
+            painted = YES;
+            break;
+        }
     }
     if (!painted) {
         [self dbg:[NSString stringWithFormat:@"header miss, sections=%ld", (long)[tv numberOfSections]]];
         [self reloadSpecifier:sp];
+    } else {
+        UIView *hv = [tv headerViewForSection:0];
+        UILabel *l = [self firstLabelIn:hv];
+        [self dbg:[NSString stringWithFormat:@"hit section0 frame=%@ hv=%@ text=%@",
+                   NSStringFromCGRect(l.frame), NSStringFromCGRect(hv.frame), l.text]];
     }
 }
 

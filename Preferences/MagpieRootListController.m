@@ -34,6 +34,8 @@ static NSRegularExpression *MPTimeRegex(void) {
 @property (nonatomic, strong) UITextView *textView;
 @property (nonatomic, strong) UISegmentedControl *segment;
 @property (nonatomic, assign) BOOL errorsOnly;
+@property (nonatomic, strong) NSTimer *autoTimer;
+@property (nonatomic, copy) NSString *lastRenderedSignature;
 @end
 
 @implementation MPLogViewController
@@ -45,7 +47,7 @@ static NSRegularExpression *MPTimeRegex(void) {
 
     self.segment = [[UISegmentedControl alloc] initWithItems:self.logTitles];
     self.segment.selectedSegmentIndex = 0;
-    [self.segment addTarget:self action:@selector(reloadText) forControlEvents:UIControlEventValueChanged];
+    [self.segment addTarget:self action:@selector(segmentChanged) forControlEvents:UIControlEventValueChanged];
     self.navigationItem.titleView = self.segment;
 
     self.navigationItem.leftBarButtonItem =
@@ -62,7 +64,7 @@ static NSRegularExpression *MPTimeRegex(void) {
     self.textView.editable = NO;
     self.textView.alwaysBounceVertical = YES;
     self.textView.backgroundColor = [UIColor secondarySystemBackgroundColor];
-    self.textView.textContainerInset = UIEdgeInsetsMake(10, 10, 20, 10);
+    self.textView.textContainerInset = UIEdgeInsetsMake(10, 10, 24, 10);
     [self.view addSubview:self.textView];
 
     UIToolbar *tb = [[UIToolbar alloc] initWithFrame:CGRectZero];
@@ -73,10 +75,6 @@ static NSRegularExpression *MPTimeRegex(void) {
                                                       target:nil action:nil],
         [[UIBarButtonItem alloc] initWithTitle:@"复制全部" style:UIBarButtonItemStylePlain
                                         target:self action:@selector(copyAll)],
-        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace
-                                                      target:nil action:nil],
-        [[UIBarButtonItem alloc] initWithTitle:@"刷新" style:UIBarButtonItemStylePlain
-                                        target:self action:@selector(reloadText)],
     ];
     [self.view addSubview:tb];
 
@@ -94,7 +92,36 @@ static NSRegularExpression *MPTimeRegex(void) {
         [tb.heightAnchor constraintEqualToConstant:44],
     ]];
 
-    [self reloadText];
+    [self reloadTextAnimated:NO];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self startAutoRefresh];
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    [self.autoTimer invalidate];
+    self.autoTimer = nil;
+}
+
+- (void)dealloc {
+    [self.autoTimer invalidate];
+}
+
+- (void)startAutoRefresh {
+    [self.autoTimer invalidate];
+    __weak typeof(self) wself = self;
+    self.autoTimer = [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:YES block:^(NSTimer *t) {
+        [wself reloadTextAnimated:NO];
+    }];
+}
+
+- (void)segmentChanged {
+    self.lastRenderedSignature = nil;
+    self.textView.contentOffset = CGPointZero;
+    [self reloadTextAnimated:NO];
 }
 
 - (void)close { [self dismissViewControllerAnimated:YES completion:nil]; }
@@ -106,7 +133,8 @@ static NSRegularExpression *MPTimeRegex(void) {
                                          style:UIBarButtonItemStylePlain
                                         target:self
                                         action:@selector(toggleErrors)];
-    [self reloadText];
+    self.lastRenderedSignature = nil;
+    [self reloadTextAnimated:NO];
 }
 
 - (NSString *)selectedPath {
@@ -114,6 +142,8 @@ static NSRegularExpression *MPTimeRegex(void) {
     if (i < 0 || (NSUInteger)i >= self.logFiles.count) return nil;
     return self.logFiles[(NSUInteger)i];
 }
+
+#pragma mark 时间换算
 
 - (NSString *)localizedTimestampOfLine:(NSString *)line range:(NSRange *)outRange {
     NSTextCheckingResult *m = [MPTimeRegex() firstMatchInString:line options:0
@@ -144,6 +174,8 @@ static NSRegularExpression *MPTimeRegex(void) {
            [line containsString:@"Traceback"] || [line containsString:@"Exception"] ||
            [line containsString:@"Error:"];
 }
+
+#pragma mark 渲染
 
 - (NSAttributedString *)attributedLine:(NSString *)raw {
     UIFont *mono = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
@@ -185,9 +217,9 @@ static NSRegularExpression *MPTimeRegex(void) {
     return out;
 }
 
-- (void)reloadText {
+- (NSAttributedString *)renderSelectedLog {
     NSString *path = [self selectedPath];
-    if (!path) return;
+    if (!path) return [[NSAttributedString alloc] initWithString:@"（无日志）"];
 
     self.tzSwitchEpoch = 0;
     NSString *mark = [NSString stringWithContentsOfFile:TZ_MARK_FILE
@@ -195,40 +227,82 @@ static NSRegularExpression *MPTimeRegex(void) {
     if (mark.length) self.tzSwitchEpoch = (NSTimeInterval)[mark longLongValue];
 
     NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL];
-    NSMutableAttributedString *all = [[NSMutableAttributedString alloc] init];
+    UIFont *mono = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
 
     if (text.length == 0) {
-        [all appendAttributedString:[[NSAttributedString alloc] initWithString:@"（日志为空）"
-            attributes:@{NSFontAttributeName: [UIFont monospacedSystemFontOfSize:11 weight:0],
-                         NSForegroundColorAttributeName: [UIColor secondaryLabelColor]}]];
-    } else {
-        NSArray<NSString *> *lines = [text componentsSeparatedByString:@"\n"];
-        NSUInteger n = lines.count;
-        NSUInteger from = n > MAX_LINES ? n - MAX_LINES : 0;
-        if (from > 0) {
-            [all appendAttributedString:[[NSAttributedString alloc] initWithString:
-                [NSString stringWithFormat:@"… 仅显示最近 %lu 行 …\n", (unsigned long)MAX_LINES]
-                attributes:@{NSFontAttributeName: [UIFont monospacedSystemFontOfSize:10 weight:0],
-                             NSForegroundColorAttributeName: [UIColor tertiaryLabelColor]}]];
-        }
-        for (NSUInteger i = from; i < n; i++) {
-            NSString *line = lines[i];
-            if (line.length == 0) continue;
-            if (self.errorsOnly && ![self lineIsError:line]) continue;
-            [all appendAttributedString:[self attributedLine:line]];
-        }
+        return [[NSAttributedString alloc] initWithString:@"（日志为空）"
+            attributes:@{NSFontAttributeName: mono,
+                         NSForegroundColorAttributeName: [UIColor secondaryLabelColor]}];
     }
 
-    self.textView.attributedText = all;
-    if (all.length > 0) {
-        [self.textView scrollRangeToVisible:NSMakeRange(all.length - 1, 1)];
+    NSArray<NSString *> *lines = [text componentsSeparatedByString:@"\n"];
+    NSUInteger n = lines.count;
+    NSUInteger from = n > MAX_LINES ? n - MAX_LINES : 0;
+
+    NSMutableAttributedString *all = [[NSMutableAttributedString alloc] init];
+    if (from > 0) {
+        [all appendAttributedString:[[NSAttributedString alloc] initWithString:
+            [NSString stringWithFormat:@"… 仅显示最近 %lu 行 …\n", (unsigned long)MAX_LINES]
+            attributes:@{NSFontAttributeName: [UIFont monospacedSystemFontOfSize:10 weight:0],
+                         NSForegroundColorAttributeName: [UIColor tertiaryLabelColor]}]];
     }
+    // 倒序：最新在最上面
+    for (NSUInteger idx = n; idx > from; idx--) {
+        NSString *line = lines[idx - 1];
+        if (line.length == 0) continue;
+        if (self.errorsOnly && ![self lineIsError:line]) continue;
+        [all appendAttributedString:[self attributedLine:line]];
+    }
+    return all;
 }
+
+- (void)reloadTextAnimated:(BOOL)animated {
+    NSString *path = [self selectedPath];
+    if (!path) return;
+
+    NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:path error:NULL];
+    NSUInteger size = [attrs fileSize];
+    NSString *sig = [NSString stringWithFormat:@"%@|%lu|%d|%ld",
+                     path, (unsigned long)size, self.errorsOnly,
+                     (long)self.segment.selectedSegmentIndex];
+    BOOL changed = ![sig isEqualToString:self.lastRenderedSignature ?: @""];
+    if (!changed) return;
+    self.lastRenderedSignature = sig;
+
+    CGFloat oldOffset = self.textView.contentOffset.y;
+    NSAttributedString *content = [self renderSelectedLog];
+    self.textView.attributedText = content;
+
+    // 顶部对齐，保证切换后不空白
+    [self.textView setContentOffset:CGPointMake(0, 0) animated:NO];
+    if (animated && oldOffset > 0) {
+        [self.textView setContentOffset:CGPointMake(0, MIN(oldOffset, self.textView.contentSize.height)) animated:NO];
+    }
+    [self.textView layoutIfNeeded];
+}
+
+#pragma mark 操作
 
 - (void)copyAll {
     NSString *path = [self selectedPath];
     NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL];
-    [UIPasteboard generalPasteboard].string = text ?: @"";
+    if (text.length == 0) {
+        [self flash:@"日志为空"];
+        return;
+    }
+    [UIPasteboard generalPasteboard].string = text;
+    [self flash:[NSString stringWithFormat:@"已复制 %lu 字节", (unsigned long)text.length]];
+}
+
+- (void)flash:(NSString *)msg {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:nil
+                                                               message:msg
+                                                        preferredStyle:UIAlertControllerStyleAlert];
+    [self presentViewController:ac animated:YES completion:nil];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [ac dismissViewControllerAnimated:YES completion:nil];
+    });
 }
 
 - (void)clearLogs {
@@ -242,7 +316,9 @@ static NSRegularExpression *MPTimeRegex(void) {
         NSFileManager *fm = [NSFileManager defaultManager];
         [fm removeItemAtPath:DAEMON_LOG error:NULL];
         [fm removeItemAtPath:PROXY_LOG error:NULL];
-        [wself reloadText];
+        wself.lastRenderedSignature = nil;
+        [wself reloadTextAnimated:NO];
+        [wself flash:@"日志已清空"];
     }]];
     [self presentViewController:ac animated:YES completion:nil];
 }
@@ -257,7 +333,6 @@ static NSRegularExpression *MPTimeRegex(void) {
 @property (nonatomic, assign) long restartBaselinePid;
 @property (nonatomic, strong) NSTimer *pollTimer;
 @property (nonatomic, assign) NSTimeInterval pendingSince;
-@property (nonatomic, strong) UIImageView *heartView;
 @end
 
 @implementation MagpieRootListController
@@ -305,7 +380,6 @@ static NSRegularExpression *MPTimeRegex(void) {
         cached = [self loadSpecifiersFromPlistName:@"Root" target:self];
         @try { [self setValue:cached forKey:@"_specifiers"]; } @catch (__unused NSException *e) {}
     }
-    [self decorateStatusRow];
     [self syncRestartButton];
     return cached;
 }
@@ -332,47 +406,12 @@ static NSRegularExpression *MPTimeRegex(void) {
     return nil;
 }
 
-- (UITableView *)findTableView:(UIView *)root {
-    if ([root isKindOfClass:[UITableView class]]) return (UITableView *)root;
-    for (UIView *v in root.subviews) {
-        UITableView *t = [self findTableView:v];
-        if (t) return t;
-    }
-    return nil;
-}
-
 - (void)syncRestartButton {
     PSSpecifier *rst = [self specifierWithLabel:@"重启服务"];
     if (rst) [rst setProperty:@(![self isRestarting]) forKey:@"enabled"];
 }
 
 #pragma mark 状态行（单行 + SF 心跳图标）
-
-- (void)decorateStatusRow {
-    if (!self.heartView) {
-        self.heartView = [[UIImageView alloc] initWithFrame:CGRectMake(0, 0, 18, 18)];
-        self.heartView.contentMode = UIViewContentModeScaleAspectFit;
-        self.heartView.tintColor = [UIColor secondaryLabelColor];
-    }
-    UIImage *img = [UIImage systemImageNamed:@"heart.fill"];
-    if (!img) {
-        img = [UIImage systemImageNamed:@"heart"];
-    }
-    self.heartView.image = img;
-    [self.heartView sizeToFit];
-
-    UITableView *tv = [self findTableView:self.view];
-    if (!tv) return;
-    NSArray<UITableViewCell *> *visible = tv.visibleCells;
-    for (UITableViewCell *cell in visible) {
-        UILabel *label = nil;
-        for (UIView *v in cell.contentView.subviews) {
-            if ([v isKindOfClass:[UILabel class]]) { label = (UILabel *)v; break; }
-        }
-        if (!label || ![label.text isEqualToString:@"状态"]) continue;
-        cell.accessoryView = self.heartView;
-    }
-}
 
 - (id)statusText:(PSSpecifier *)__unused spec {
     if (self.pendingPhase) return self.pendingPhase;
@@ -388,18 +427,9 @@ static NSRegularExpression *MPTimeRegex(void) {
     long age = ts > 0 ? (long)([[NSDate date] timeIntervalSince1970] - ts) : -1;
 
     NSMutableString *s = [NSMutableString stringWithString:cn];
-    if (pid > 0) [s appendFormat:@"  PID %ld", pid];
+    if (![cn hasSuffix:@"…"] && ![cn hasSuffix:@"..."]) [s appendString:@"…"];
+    if (pid > 0) [s appendFormat:@"  PID: %ld", pid];
     if (age >= 0) [s appendFormat:@"  %ld 秒前", age];
-
-    UIColor *c = [UIColor labelColor];
-    if ([ph isEqualToString:@"running"]) {
-        c = age > 5 ? [UIColor systemOrangeColor] : [UIColor systemGreenColor];
-    } else if ([ph isEqualToString:@"stopped"]) {
-        c = [UIColor secondaryLabelColor];
-    } else {
-        c = [UIColor systemOrangeColor];
-    }
-    self.heartView.tintColor = c;
     return s;
 }
 
@@ -412,14 +442,6 @@ static NSRegularExpression *MPTimeRegex(void) {
     [super viewWillAppear:animated];
     [self reloadSpecifiers];
     [self startPolling];
-}
-
-- (void)reloadSpecifiers {
-    [super reloadSpecifiers];
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [self decorateStatusRow];
-        [self syncRestartButton];
-    });
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
@@ -516,6 +538,46 @@ static NSRegularExpression *MPTimeRegex(void) {
         [app openURL:u];
 #pragma clang diagnostic pop
     }
+}
+
+- (void)copyPassword:(PSSpecifier *)__unused spec {
+    NSString *key = [self webKey];
+    if (key.length == 0) {
+        [self flashMessage:@"未找到面板密码"];
+        return;
+    }
+    [UIPasteboard generalPasteboard].string = key;
+    [self flashMessage:[NSString stringWithFormat:@"已复制：%@", key]];
+}
+
+- (NSString *)webKey {
+    // 优先从看门狗脚本读取真实值
+    NSString *script = [NSString stringWithContentsOfFile:
+                        @"/var/mobile/Library/Magpie/etc/magpie-start"
+                                                 encoding:NSUTF8StringEncoding error:NULL];
+    if (script.length) {
+        for (NSString *line in [script componentsSeparatedByString:@"\n"]) {
+            NSString *t = [line stringByTrimmingCharactersInSet:
+                           [NSCharacterSet whitespaceCharacterSet]];
+            if ([t hasPrefix:@"export MAGPIE_WEB_KEY="]) {
+                NSString *v = [t substringFromIndex:@"export MAGPIE_WEB_KEY=".length];
+                v = [v stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                if (v.length) return v;
+            }
+        }
+    }
+    return @"magpieios2026key";
+}
+
+- (void)flashMessage:(NSString *)msg {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:nil
+                                                               message:msg
+                                                        preferredStyle:UIAlertControllerStyleAlert];
+    [self presentViewController:ac animated:YES completion:nil];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [ac dismissViewControllerAnimated:YES completion:nil];
+    });
 }
 
 - (void)showLogs:(PSSpecifier *)__unused spec {

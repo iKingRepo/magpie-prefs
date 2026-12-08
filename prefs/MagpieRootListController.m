@@ -22,6 +22,14 @@ __attribute__((constructor)) static void magpie_prefs_ctor(void) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"Magpie";
+    self.view.backgroundColor = [UIColor redColor];
+    CFPreferencesSetAppValue(CFSTR("didLoad"),
+                             (__bridge CFPropertyListRef)@(YES),
+                             CFSTR("com.yetone.magpie.prefs"));
+    CFPreferencesSetAppValue(CFSTR("specClass"),
+                             (__bridge CFPropertyListRef)NSStringFromClass([self class]),
+                             CFSTR("com.yetone.magpie.prefs"));
+    CFPreferencesAppSynchronize(CFSTR("com.yetone.magpie.prefs"));
 }
 
 - (NSArray *)specifiers {
@@ -29,6 +37,10 @@ __attribute__((constructor)) static void magpie_prefs_ctor(void) {
     if (s.count == 0) {
         s = [self loadSpecifiersFromPlistName:@"Root" target:self];
     }
+    CFPreferencesSetAppValue(CFSTR("specCount"),
+                             (__bridge CFPropertyListRef)@(s.count),
+                             CFSTR("com.yetone.magpie.prefs"));
+    CFPreferencesAppSynchronize(CFSTR("com.yetone.magpie.prefs"));
     return s;
 }
 

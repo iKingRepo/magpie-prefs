@@ -492,7 +492,8 @@ static NSRegularExpression *MPTimeRegex(void) {
         }
     }
     if (painted) self.lastServiceLine = line;
-    else         [self reloadSpecifier:sp];
+    // 表头尚未创建时不重建整表：specifier 的 label 已更新，
+    // 下一次系统重建会直接取到正确文案，避免闪烁。
 }
 
 - (void)startHeartbeat {
@@ -504,6 +505,7 @@ static NSRegularExpression *MPTimeRegex(void) {
 }
 
 - (id)panelText:(PSSpecifier *)__unused spec { return @"127.0.0.1:3430"; }
+- (id)engineText:(PSSpecifier *)__unused spec { return @"127.0.0.1:3431"; }
 - (id)gatewayText:(PSSpecifier *)__unused spec { return @"127.0.0.1:3425"; }
 
 #pragma mark 生命周期
@@ -515,7 +517,11 @@ static NSRegularExpression *MPTimeRegex(void) {
         [self reloadSpecifiers];
     }
     self.lastServiceLine = nil;
-    [self refreshServiceGroup];
+    __weak typeof(self) wself = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [wself refreshServiceGroup];
+        [wself syncSwitchState];
+    });
     [self startPolling];
     [self startHeartbeat];
 }
@@ -609,7 +615,23 @@ static NSRegularExpression *MPTimeRegex(void) {
         self.pollTimer = nil;
     }
     [self refreshServiceGroup];      // 只刷表头，避免整表重建闪烁
+    [self syncSwitchState];          // 开关状态跟随 enabled 真实值
     [self syncRestartButton];
+}
+
+- (void)syncSwitchState {
+    BOOL want = [[self flagValue] isEqualToString:@"1"];
+    UITableView *tv = [self findTableView:self.view];
+    if (!tv) return;
+    for (UITableViewCell *c in tv.visibleCells) {
+        if (![c isKindOfClass:[PSSwitchTableCell class]]) continue;
+        UISwitch *sw = nil;
+        for (UIView *v in c.contentView.subviews) {
+            if ([v isKindOfClass:[UISwitch class]]) { sw = (UISwitch *)v; break; }
+        }
+        if (sw && sw.on != want) [sw setOn:want animated:NO];
+        break;
+    }
 }
 
 #pragma mark 其它操作

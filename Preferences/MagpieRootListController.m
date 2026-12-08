@@ -480,7 +480,6 @@ static NSRegularExpression *MPTimeRegex(void) {
     if (!sp) return;
     NSString *line = [self serviceLine];
     if ([line isEqualToString:self.lastServiceLine ?: @""]) return;   // 文案未变不重绘
-    self.lastServiceLine = line;
     [sp setProperty:line forKey:@"label"];
 
     UITableView *tv = [self findTableView:self.view];
@@ -500,7 +499,8 @@ static NSRegularExpression *MPTimeRegex(void) {
             break;
         }
     }
-    if (!painted) [self reloadSpecifier:sp];
+    if (painted) self.lastServiceLine = line;      // 只有画上去才写缓存
+    else [self reloadSpecifier:sp];
 }
 
 - (void)startHeartbeat {

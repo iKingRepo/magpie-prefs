@@ -3,9 +3,6 @@
 #import <UIKit/UIKit.h>
 #import <time.h>
 #import <unistd.h>
-#import <sys/socket.h>
-#import <netinet/in.h>
-#import <string.h>
 
 #define MAGPIE_ROOT   @"/var/mobile/Library/Magpie"
 #define FLAG_FILE     @"/var/mobile/Library/Magpie/enabled"
@@ -273,17 +270,15 @@ static NSRegularExpression *MPTimeRegex(void) {
     self.lastRenderedSignature = sig;
 
     CGFloat oldOffset = self.textView.contentOffset.y;
-    BOOL atTop = oldOffset < 8.0;              // 只有原本在顶部才跟随最新
     NSAttributedString *content = [self renderSelectedLog];
     self.textView.attributedText = content;
-    [self.textView layoutIfNeeded];
 
-    if (atTop || animated) {
-        [self.textView setContentOffset:CGPointMake(0, 0) animated:NO];
-    } else {
-        CGFloat maxY = MAX(0, self.textView.contentSize.height - self.textView.bounds.size.height);
-        [self.textView setContentOffset:CGPointMake(0, MIN(oldOffset, maxY)) animated:NO];
+    // 顶部对齐，保证切换后不空白
+    [self.textView setContentOffset:CGPointMake(0, 0) animated:NO];
+    if (animated && oldOffset > 0) {
+        [self.textView setContentOffset:CGPointMake(0, MIN(oldOffset, self.textView.contentSize.height)) animated:NO];
     }
+    [self.textView layoutIfNeeded];
 }
 
 #pragma mark 操作
@@ -338,11 +333,8 @@ static NSRegularExpression *MPTimeRegex(void) {
 @property (nonatomic, assign) long restartBaselinePid;
 @property (nonatomic, strong) NSTimer *pollTimer;
 @property (nonatomic, assign) NSTimeInterval pendingSince;
-@property (nonatomic, strong) NSTimer *heartbeatTimer;
 @property (nonatomic, copy) NSString *lastServiceLine;
-@property (nonatomic, copy) NSString *lastFooter;
-@property (nonatomic, assign) int footerTick;
-@property (nonatomic, assign) NSTimeInterval statusVisibleUntil;
+@property (nonatomic, strong) NSTimer *heartbeatTimer;
 @end
 
 @implementation MagpieRootListController
@@ -424,11 +416,6 @@ static NSRegularExpression *MPTimeRegex(void) {
 #pragma mark 状态行（单行 + SF 心跳图标）
 
 - (NSString *)serviceLine {
-    // 非操作期间（且已过展示期）只显示「服务」
-    if (!self.pendingPhase && !self.pendingRestart) {
-        if (self.statusVisibleUntil <= 0) return @"服务";
-        if ([[NSDate date] timeIntervalSince1970] > self.statusVisibleUntil) return @"服务";
-    }
     NSString *cn;
     if (self.pendingPhase) {
         cn = self.pendingPhase;
@@ -447,18 +434,16 @@ static NSRegularExpression *MPTimeRegex(void) {
     NSMutableString *s = [NSMutableString stringWithFormat:@"服务：%@", cn];
     if (pid > 0) [s appendFormat:@"  PID: %ld", pid];
 
-    // 阈值化心跳：正常静默，异常才报
+    // 心跳阈值化：10 秒内静默，10~30 报延迟，>30 报丢失
     if (age > 30)      [s appendFormat:@"  · 心跳丢失 %ld秒", age];
     else if (age > 10) [s appendFormat:@"  · 心跳延迟 %ld秒", age];
 
     // 运行时长（变化慢，替代 N 秒前）
     if (since > 0) {
         long up = (long)([[NSDate date] timeIntervalSince1970] - since);
-        if (up >= 0) {
-            if (up >= 3600)   [s appendFormat:@"  · 已运行 %ld小时%ld分", up / 3600, (up % 3600) / 60];
-            else if (up >= 60)[s appendFormat:@"  · 已运行 %ld分", up / 60];
-            else              [s appendFormat:@"  · 已运行 %ld秒", up];
-        }
+        if (up >= 3600)    [s appendFormat:@"  · 已运行 %ld小时%ld分", up / 3600, (up % 3600) / 60];
+        else if (up >= 60) [s appendFormat:@"  · 已运行 %ld分", up / 60];
+        else if (up >= 0)  [s appendFormat:@"  · 已运行 %ld秒", up];
     }
     return s;
 }
@@ -505,8 +490,8 @@ static NSRegularExpression *MPTimeRegex(void) {
             break;
         }
     }
-    if (painted) self.lastServiceLine = line;      // 只有画上去才写缓存
-    else [self reloadSpecifier:sp];
+    if (painted) self.lastServiceLine = line;
+    else         [self reloadSpecifier:sp];
 }
 
 - (void)startHeartbeat {
@@ -514,7 +499,6 @@ static NSRegularExpression *MPTimeRegex(void) {
     __weak typeof(self) wself = self;
     self.heartbeatTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *t) {
         [wself refreshServiceGroup];
-        if (++wself.footerTick % 5 == 0) [wself refreshAboutFooter];
     }];
 }
 
@@ -561,12 +545,10 @@ static NSRegularExpression *MPTimeRegex(void) {
                                               attributes:@{NSFilePosixPermissions: @0666}];
     }
     self.pendingPhase = on ? @"启动中···" : @"停止中···";
-    self.statusVisibleUntil = [[NSDate date] timeIntervalSince1970] + 90;
     self.pendingRestart = NO;
     self.pendingSince = [[NSDate date] timeIntervalSince1970];
     self.lastServiceLine = nil;
-    [self reloadSpecifiers];
-    [self refreshServiceGroup];
+    [self refreshServiceGroup];      // 只刷表头，避免整表重建导致开关闪
     [self startPolling];
 }
 
@@ -579,10 +561,8 @@ static NSRegularExpression *MPTimeRegex(void) {
     [[NSFileManager defaultManager] createFileAtPath:RESTART_FILE contents:[NSData data] attributes:nil];
     self.pendingRestart = YES;
     self.pendingPhase = @"重启中···";
-    self.statusVisibleUntil = [[NSDate date] timeIntervalSince1970] + 90;
     self.pendingSince = [[NSDate date] timeIntervalSince1970];
     self.lastServiceLine = nil;
-    [self reloadSpecifiers];
     [self refreshServiceGroup];
     [self startPolling];
 }
@@ -619,11 +599,12 @@ static NSRegularExpression *MPTimeRegex(void) {
     if (settled || now - self.pendingSince > 30) {
         self.pendingPhase = nil;
         self.pendingRestart = NO;
-        self.statusVisibleUntil = now + 3;      // 稳定后再展示 3 秒
+        self.lastServiceLine = nil;
         [timer invalidate];
         self.pollTimer = nil;
     }
-    [self reloadSpecifiers];
+    [self refreshServiceGroup];      // 只刷表头，避免整表重建闪烁
+    [self syncRestartButton];
 }
 
 #pragma mark 其它操作
@@ -639,68 +620,6 @@ static NSRegularExpression *MPTimeRegex(void) {
         [app openURL:u];
 #pragma clang diagnostic pop
     }
-}
-
-- (void)copyPanel:(PSSpecifier *)__unused spec {
-    [UIPasteboard generalPasteboard].string = @"http://127.0.0.1:3430";
-    [self flashMessage:@"已复制面板地址"];
-}
-
-- (void)copyGateway:(PSSpecifier *)__unused spec {
-    [UIPasteboard generalPasteboard].string = @"http://127.0.0.1:3425";
-    [self flashMessage:@"已复制网关地址"];
-}
-
-- (void)copyPanelLink:(PSSpecifier *)__unused spec {
-    NSString *link = [NSString stringWithFormat:@"http://127.0.0.1:3430/?k=%@", [self webKey]];
-    [UIPasteboard generalPasteboard].string = link;
-    [self flashMessage:@"已复制完整链接（含密码）"];
-}
-
-#pragma mark 底部信息
-
-- (BOOL)portOpen:(int)port {
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) return NO;
-    struct timeval tv = {0, 120000};
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-    struct sockaddr_in a;
-    memset(&a, 0, sizeof(a));
-    a.sin_family = AF_INET;
-    a.sin_port = htons(port);
-    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    BOOL ok = (connect(fd, (struct sockaddr *)&a, sizeof(a)) == 0);
-    close(fd);
-    return ok;
-}
-
-- (NSString *)aboutFooter {
-    NSDictionary *st = [self statusDict];
-    NSString *ver = st[@"version"] ?: @"magpie 未知";
-    ver = [ver stringByReplacingOccurrencesOfString:@"magpie " withString:@""];
-
-    // 逐端口显示在线状态：3425 网关 / 3430 面板 / 3431 内部
-    struct { int port; const char *name; } list[3] = {{3425, "网关"}, {3430, "面板"}, {3431, "内部"}};
-    NSMutableString *ports = [NSMutableString string];
-    int up = 0;
-    for (int i = 0; i < 3; i++) {
-        BOOL ok = [self portOpen:list[i].port];
-        if (ok) up++;
-        if (i) [ports appendString:@"   "];
-        [ports appendFormat:@"%s %d %@", list[i].name, list[i].port, ok ? @"●" : @"○"];
-    }
-
-    return [NSString stringWithFormat:@"Magpie %@\n%@\n%d/3 在线", ver, ports, up];
-}
-
-- (void)refreshAboutFooter {
-    PSSpecifier *sp = [self specifierWithID:@"aboutGroup"];
-    if (!sp) return;
-    NSString *f = [self aboutFooter];
-    if ([f isEqualToString:self.lastFooter ?: @""]) return;
-    self.lastFooter = f;
-    [sp setProperty:f forKey:@"footerText"];
-    [self reloadSpecifier:sp];
 }
 
 - (void)copyPassword:(PSSpecifier *)__unused spec {

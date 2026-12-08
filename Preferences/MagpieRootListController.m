@@ -1,51 +1,239 @@
 #import "PSListController.h"
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+#import <time.h>
 #import <unistd.h>
 
 #define MAGPIE_ROOT   @"/var/mobile/Library/Magpie"
 #define FLAG_FILE     @"/var/mobile/Library/Magpie/enabled"
 #define RESTART_FILE  @"/var/mobile/Library/Magpie/restart"
 #define STATUS_FILE   @"/var/mobile/Library/Magpie/status.json"
+#define TZ_MARK_FILE  @"/var/mobile/Library/Magpie/etc/logs_local_since"
 #define DAEMON_LOG    @"/var/mobile/Library/Magpie/logs/daemon.log"
 #define PROXY_LOG     @"/var/mobile/Library/Magpie/logs/proxy.log"
 #define PANEL_URL     @"http://127.0.0.1:3430/?k=magpieios2026key"
+#define MAX_LINES     600
+
+static NSRegularExpression *MPTimeRegex(void) {
+    static NSRegularExpression *re;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        re = [NSRegularExpression regularExpressionWithPattern:
+              @"^(\\d{4})[-/](\\d{2})[-/](\\d{2})[ T](\\d{2}):(\\d{2}):(\\d{2})"
+                                                     options:0 error:nil];
+    });
+    return re;
+}
 
 @interface MPLogViewController : UIViewController
-@property (nonatomic, copy) NSString *logText;
+@property (nonatomic, copy) NSArray<NSString *> *logFiles;
+@property (nonatomic, copy) NSArray<NSString *> *logTitles;
+@property (nonatomic, assign) NSTimeInterval tzSwitchEpoch;
+@property (nonatomic, strong) UITextView *textView;
+@property (nonatomic, strong) UISegmentedControl *segment;
+@property (nonatomic, assign) BOOL errorsOnly;
+@property (nonatomic, strong) UIButton *filterButton;
 @end
 
 @implementation MPLogViewController
+
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = [UIColor systemBackgroundColor];
     self.title = @"运行日志";
 
-    UITextView *tv = [[UITextView alloc] initWithFrame:self.view.bounds];
-    tv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    tv.editable = NO;
-    tv.alwaysBounceVertical = YES;
-    tv.font = [UIFont fontWithName:@"Menlo" size:10] ?: [UIFont systemFontOfSize:10];
-    tv.text = self.logText.length ? self.logText : @"（日志为空）";
-    [self.view addSubview:tv];
+    self.segment = [[UISegmentedControl alloc] initWithItems:self.logTitles];
+    self.segment.selectedSegmentIndex = 0;
+    [self.segment addTarget:self action:@selector(reloadText) forControlEvents:UIControlEventValueChanged];
+    self.navigationItem.titleView = self.segment;
 
+    self.navigationItem.leftBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:@"只看错误"
+                                         style:UIBarButtonItemStylePlain
+                                        target:self
+                                        action:@selector(toggleErrors)];
     self.navigationItem.rightBarButtonItem =
         [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
                                                       target:self
                                                       action:@selector(close)];
+
+    self.textView = [[UITextView alloc] initWithFrame:self.view.bounds];
+    self.textView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.textView.editable = NO;
+    self.textView.alwaysBounceVertical = YES;
+    self.textView.backgroundColor = [UIColor secondarySystemBackgroundColor];
+    self.textView.textContainerInset = UIEdgeInsetsMake(10, 10, 20, 10);
+    [self.view addSubview:self.textView];
+
+    UIToolbar *tb = [[UIToolbar alloc] initWithFrame:CGRectMake(0, CGRectGetHeight(self.view.bounds) - 44,
+                                                               CGRectGetWidth(self.view.bounds), 44)];
+    tb.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleTopMargin;
+    tb.items = @[
+        [[UIBarButtonItem alloc] initWithTitle:@"复制全部" style:UIBarButtonItemStylePlain
+                                        target:self action:@selector(copyAll)],
+        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace
+                                                      target:nil action:nil],
+        [[UIBarButtonItem alloc] initWithTitle:@"刷新" style:UIBarButtonItemStylePlain
+                                        target:self action:@selector(reloadText)],
+    ];
+    [self.view addSubview:tb];
+    self.textView.frame = CGRectMake(0, 0, CGRectGetWidth(self.view.bounds),
+                                     CGRectGetHeight(self.view.bounds) - 44);
+
+    [self reloadText];
 }
 
-- (void)close {
-    [self dismissViewControllerAnimated:YES completion:nil];
+- (void)close { [self dismissViewControllerAnimated:YES completion:nil]; }
+
+- (void)toggleErrors {
+    self.errorsOnly = !self.errorsOnly;
+    self.navigationItem.leftBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:(self.errorsOnly ? @"显示全部" : @"只看错误")
+                                         style:UIBarButtonItemStylePlain
+                                        target:self
+                                        action:@selector(toggleErrors)];
+    [self reloadText];
 }
+
+- (NSString *)selectedPath {
+    NSInteger i = self.segment.selectedSegmentIndex;
+    if (i < 0 || (NSUInteger)i >= self.logFiles.count) return nil;
+    return self.logFiles[(NSUInteger)i];
+}
+
+- (NSString *)localizedTimestampOfLine:(NSString *)line range:(NSRange *)outRange {
+    NSTextCheckingResult *m = [MPTimeRegex() firstMatchInString:line options:0
+                                                          range:NSMakeRange(0, line.length)];
+    if (!m || m.numberOfRanges < 7) return nil;
+    struct tm tmv = {0};
+    tmv.tm_year = (int)[[line substringWithRange:[m rangeAtIndex:1]] integerValue] - 1900;
+    tmv.tm_mon  = (int)[[line substringWithRange:[m rangeAtIndex:2]] integerValue] - 1;
+    tmv.tm_mday = (int)[[line substringWithRange:[m rangeAtIndex:3]] integerValue];
+    tmv.tm_hour = (int)[[line substringWithRange:[m rangeAtIndex:4]] integerValue];
+    tmv.tm_min  = (int)[[line substringWithRange:[m rangeAtIndex:5]] integerValue];
+    tmv.tm_sec  = (int)[[line substringWithRange:[m rangeAtIndex:6]] integerValue];
+    time_t epoch = timegm(&tmv);
+    *outRange = [m rangeAtIndex:0];
+    if (epoch < (time_t)self.tzSwitchEpoch) {
+        struct tm out;
+        time_t shifted = epoch + 8 * 3600;
+        gmtime_r(&shifted, &out);
+        char buf[32];
+        strftime(buf, sizeof(buf), "%Y/%m/%d %H:%M:%S", &out);
+        return [NSString stringWithUTF8String:buf];
+    }
+    return [line substringWithRange:[m rangeAtIndex:0]];
+}
+
+- (BOOL)lineIsError:(NSString *)line {
+    return [line containsString:@"ERROR"] || [line containsString:@"FATAL"] ||
+           [line containsString:@"Traceback"] || [line containsString:@"Exception"] ||
+           [line containsString:@"Error:"];
+}
+
+- (NSAttributedString *)attributedLine:(NSString *)raw {
+    UIFont *mono = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
+    UIFont *monoBold = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightSemibold];
+    NSMutableAttributedString *out = [[NSMutableAttributedString alloc] init];
+
+    NSRange tsRange = NSMakeRange(0, 0);
+    NSString *ts = [self localizedTimestampOfLine:raw range:&tsRange];
+    NSString *rest = raw;
+    if (ts) {
+        NSAttributedString *tsAttr = [[NSAttributedString alloc] initWithString:[ts stringByAppendingString:@"  "]
+                                                                    attributes:@{
+            NSFontAttributeName: mono,
+            NSForegroundColorAttributeName: [UIColor tertiaryLabelColor]
+        }];
+        [out appendAttributedString:tsAttr];
+        rest = [raw substringFromIndex:NSMaxRange(tsRange)];
+        if ([rest hasPrefix:@" "]) rest = [rest substringFromIndex:1];
+    }
+
+    UIColor *color = [UIColor labelColor];
+    UIFont *font = mono;
+    if ([self lineIsError:raw]) {
+        color = [UIColor systemRedColor];
+    } else if ([raw containsString:@"WARN"] || [raw containsString:@"warning"]) {
+        color = [UIColor systemOrangeColor];
+    } else if ([raw hasPrefix:@"●"]) {
+        color = [UIColor systemGreenColor];
+        font = monoBold;
+    } else if ([raw containsString:@"plugin:"]) {
+        color = [UIColor systemPurpleColor];
+    }
+
+    [out appendAttributedString:[[NSAttributedString alloc] initWithString:rest
+                                                               attributes:@{
+        NSFontAttributeName: font,
+        NSForegroundColorAttributeName: color
+    }]];
+    [out appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n"
+                                                               attributes:@{NSFontAttributeName: mono}]];
+    return out;
+}
+
+- (void)reloadText {
+    NSString *path = [self selectedPath];
+    if (!path) return;
+
+    self.tzSwitchEpoch = 0;
+    NSString *mark = [NSString stringWithContentsOfFile:TZ_MARK_FILE
+                                              encoding:NSUTF8StringEncoding error:NULL];
+    if (mark.length) self.tzSwitchEpoch = (NSTimeInterval)[mark longLongValue];
+
+    NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL];
+    NSMutableAttributedString *all = [[NSMutableAttributedString alloc] init];
+
+    if (text.length == 0) {
+        [all appendAttributedString:[[NSAttributedString alloc] initWithString:@"（日志为空）"
+            attributes:@{NSFontAttributeName: [UIFont monospacedSystemFontOfSize:11 weight:0],
+                         NSForegroundColorAttributeName: [UIColor secondaryLabelColor]}]];
+    } else {
+        NSArray<NSString *> *lines = [text componentsSeparatedByString:@"\n"];
+        NSUInteger n = lines.count;
+        NSUInteger from = n > MAX_LINES ? n - MAX_LINES : 0;
+        if (from > 0) {
+            [all appendAttributedString:[[NSAttributedString alloc] initWithString:
+                [NSString stringWithFormat:@"… 仅显示最近 %lu 行 …\n", (unsigned long)MAX_LINES]
+                attributes:@{NSFontAttributeName: [UIFont monospacedSystemFontOfSize:10 weight:0],
+                             NSForegroundColorAttributeName: [UIColor tertiaryLabelColor]}]];
+        }
+        for (NSUInteger i = from; i < n; i++) {
+            NSString *line = lines[i];
+            if (line.length == 0) continue;
+            if (self.errorsOnly && ![self lineIsError:line]) continue;
+            [all appendAttributedString:[self attributedLine:line]];
+        }
+    }
+
+    self.textView.attributedText = all;
+    if (all.length > 0) {
+        [self.textView scrollRangeToVisible:NSMakeRange(all.length - 1, 1)];
+    }
+}
+
+- (void)copyAll {
+    NSString *path = [self selectedPath];
+    NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL];
+    [UIPasteboard generalPasteboard].string = text ?: @"";
+}
+
 @end
 
+#pragma mark - 设置面板
+
 @interface MagpieRootListController : PSListController
+@property (nonatomic, copy) NSString *pendingPhase;
+@property (nonatomic, assign) BOOL pendingRestart;
+@property (nonatomic, assign) long restartBaselinePid;
+@property (nonatomic, strong) NSTimer *pollTimer;
+@property (nonatomic, assign) NSTimeInterval pendingSince;
 @end
 
 @implementation MagpieRootListController
 
-#pragma mark - 数据读取
+#pragma mark 数据
 
 - (NSString *)flagValue {
     NSString *s = [NSString stringWithContentsOfFile:FLAG_FILE encoding:NSUTF8StringEncoding error:NULL];
@@ -60,42 +248,83 @@
     return [o isKindOfClass:[NSDictionary class]] ? o : nil;
 }
 
-- (long)heartbeatAge:(NSDictionary *)st {
-    long ts = [st[@"ts"] longValue];
-    if (ts <= 0) return -1;
-    return (long)([[NSDate date] timeIntervalSince1970] - ts);
+- (NSString *)currentPhase {
+    NSDictionary *st = [self statusDict];
+    NSString *p = st[@"phase"];
+    return p.length ? p : @"unknown";
 }
 
-#pragma mark - specifiers
+- (BOOL)isRestarting {
+    return self.pendingRestart || [[self currentPhase] isEqualToString:@"restarting"];
+}
+
+- (NSString *)phaseChinese:(NSString *)p {
+    if ([p isEqualToString:@"running"])    return @"运行中";
+    if ([p isEqualToString:@"starting"])   return @"启动中…";
+    if ([p isEqualToString:@"stopping"])   return @"停止中…";
+    if ([p isEqualToString:@"stopped"])    return @"已停止";
+    if ([p isEqualToString:@"restarting"]) return @"重启中…";
+    return @"未知";
+}
+
+#pragma mark specifiers
 
 - (NSArray *)specifiers {
     NSArray *cached = nil;
     @try { cached = [self valueForKey:@"_specifiers"]; } @catch (__unused NSException *e) {}
     if (cached.count == 0) {
         cached = [self loadSpecifiersFromPlistName:@"Root" target:self];
-        if (cached.count == 0) {
-            cached = [self fallbackSpecifiers];
-        }
         @try { [self setValue:cached forKey:@"_specifiers"]; } @catch (__unused NSException *e) {}
     }
+    [self syncRestartButton:cached];
     return cached;
 }
 
-- (NSArray *)fallbackSpecifiers {
-    NSMutableArray *arr = [NSMutableArray array];
-    PSSpecifier *g = [PSSpecifier preferenceSpecifierNamed:@"服务" target:self set:NULL get:NULL detail:Nil cell:0 edit:Nil];
-    [arr addObject:g];
-    PSSpecifier *sw = [PSSpecifier preferenceSpecifierNamed:@"启用 Magpie 网关" target:self set:@selector(setMagpieEnabled:specifier:) get:@selector(magpieEnabled:) detail:Nil cell:6 edit:Nil];
-    [arr addObject:sw];
-    return arr;
+- (void)syncRestartButton:(NSArray *)specs {
+    BOOL on = ![self isRestarting];
+    for (PSSpecifier *sp in specs) {
+        NSString *label = [sp propertyForKey:@"label"];
+        if (label && [label isEqualToString:@"重启网关服务"]) {
+            [sp setProperty:@(on) forKey:@"enabled"];
+        }
+    }
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     [self reloadSpecifiers];
+    [self startPolling];
 }
 
-#pragma mark - 开关
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    [self.pollTimer invalidate];
+    self.pollTimer = nil;
+}
+
+#pragma mark 状态行
+
+- (id)phaseText:(PSSpecifier *)__unused spec {
+    if (self.pendingPhase) return self.pendingPhase;
+    return [self phaseChinese:[self currentPhase]];
+}
+
+- (id)pidText:(PSSpecifier *)__unused spec {
+    NSDictionary *st = [self statusDict];
+    long pid = [st[@"pid"] longValue];
+    return pid > 0 ? [NSString stringWithFormat:@"%ld", pid] : @"—";
+}
+
+- (id)heartbeatText:(PSSpecifier *)__unused spec {
+    NSDictionary *st = [self statusDict];
+    if (!st) return @"未知";
+    long ts = [st[@"ts"] longValue];
+    if (ts <= 0) return @"未知";
+    long age = (long)([[NSDate date] timeIntervalSince1970] - ts);
+    return [NSString stringWithFormat:@"%ld 秒前", age < 0 ? 0 : age];
+}
+
+#pragma mark 开关
 
 - (id)magpieEnabled:(PSSpecifier *)__unused spec {
     return @([[self flagValue] isEqualToString:@"1"]);
@@ -111,42 +340,71 @@
                                                 contents:[s dataUsingEncoding:NSUTF8StringEncoding]
                                               attributes:@{NSFilePosixPermissions: @0666}];
     }
-    [self alertTitle:(on ? @"已开启" : @"已关闭")
-             message:(on ? @"网关将在 3 秒内启动，状态行会自动刷新。"
-                        : @"网关将在 3 秒内停止，状态行会自动刷新。")];
-    [self refreshAfter:4.0];
+    self.pendingPhase = on ? @"启动中…" : @"停止中…";
+    self.pendingRestart = NO;
+    self.pendingSince = [[NSDate date] timeIntervalSince1970];
+    [self reloadSpecifiers];
+    [self startPolling];
 }
 
-#pragma mark - 状态行
+#pragma mark 重启
 
-- (id)statusText:(PSSpecifier *)__unused spec {
+- (void)restartService:(PSSpecifier *)__unused spec {
+    if ([self isRestarting]) return;
     NSDictionary *st = [self statusDict];
-    if (!st) return @"未知（看门狗尚未上报）";
-    BOOL enabled = [st[@"enabled"] isEqualToString:@"1"];
+    self.restartBaselinePid = [st[@"pid"] longValue];
+    [[NSFileManager defaultManager] createFileAtPath:RESTART_FILE contents:[NSData data] attributes:nil];
+    self.pendingRestart = YES;
+    self.pendingPhase = @"重启中…";
+    self.pendingSince = [[NSDate date] timeIntervalSince1970];
+    [self reloadSpecifiers];
+    [self startPolling];
+}
+
+#pragma mark 轮询
+
+- (void)startPolling {
+    [self.pollTimer invalidate];
+    __weak typeof(self) wself = self;
+    self.pollTimer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t) {
+        [wself pollTick:t];
+    }];
+}
+
+- (void)pollTick:(NSTimer *)timer {
+    NSDictionary *st = [self statusDict];
+    NSString *ph = st[@"phase"] ?: @"";
     long pid = [st[@"pid"] longValue];
-    long age = [self heartbeatAge:st];
-    NSString *hb = age < 0 ? @"心跳未知" : [NSString stringWithFormat:@"%ld 秒前心跳", age];
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
 
-    if (!enabled) return [NSString stringWithFormat:@"已停止 · %@", hb];
-    if (pid > 0)  return [NSString stringWithFormat:@"运行中 PID %ld · %@", pid, hb];
-    return [NSString stringWithFormat:@"启动中… · %@", hb];
+    BOOL settled = NO;
+    if (self.pendingRestart) {
+        if ([ph isEqualToString:@"running"] && pid > 0 && pid != self.restartBaselinePid) {
+            settled = YES;
+        }
+    } else if (self.pendingPhase) {
+        BOOL wantOn = [[self flagValue] isEqualToString:@"1"];
+        if (wantOn && [ph isEqualToString:@"running"]) settled = YES;
+        if (!wantOn && [ph isEqualToString:@"stopped"]) settled = YES;
+    } else {
+        [timer invalidate];
+        self.pollTimer = nil;
+        return;
+    }
+
+    if (settled || now - self.pendingSince > 30) {
+        self.pendingPhase = settled ? nil : @"超时（请查看日志）";
+        self.pendingRestart = NO;
+        [timer invalidate];
+        self.pollTimer = nil;
+        if (!settled) {
+            self.pendingPhase = nil;
+        }
+    }
+    [self reloadSpecifiers];
 }
 
-- (id)versionText:(PSSpecifier *)__unused spec {
-    NSDictionary *st = [self statusDict];
-    NSString *v = st[@"version"];
-    return v.length ? v : @"未知";
-}
-
-- (id)gatewayText:(PSSpecifier *)__unused spec {
-    return @"127.0.0.1:3425";
-}
-
-- (id)panelText:(PSSpecifier *)__unused spec {
-    return @"127.0.0.1:3430";
-}
-
-#pragma mark - 操作
+#pragma mark 其它操作
 
 - (void)openPanel:(PSSpecifier *)__unused spec {
     NSURL *u = [NSURL URLWithString:PANEL_URL];
@@ -161,31 +419,10 @@
     }
 }
 
-- (void)restartService:(PSSpecifier *)__unused spec {
-    NSFileManager *fm = [NSFileManager defaultManager];
-    [fm createFileAtPath:RESTART_FILE contents:[NSData data] attributes:nil];
-    BOOL ok = [fm fileExistsAtPath:RESTART_FILE];
-    [self alertTitle:(ok ? @"已发送重启信号" : @"重启失败")
-             message:(ok ? @"看门狗会在 3 秒内重启网关，状态行随后自动刷新。"
-                        : @"无法写入 restart 文件，请检查目录权限。")];
-    [self refreshAfter:5.0];
-}
-
 - (void)showLogs:(PSSpecifier *)__unused spec {
-    NSMutableString *all = [NSMutableString string];
-    for (NSString *p in @[DAEMON_LOG, PROXY_LOG]) {
-        NSString *t = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:NULL];
-        if (t.length == 0) continue;
-        NSArray *lines = [t componentsSeparatedByString:@"\n"];
-        NSUInteger n = lines.count;
-        NSUInteger from = n > 200 ? n - 200 : 0;
-        [all appendFormat:@"===== %@ =====\n", p.lastPathComponent];
-        for (NSUInteger i = from; i < n; i++) {
-            [all appendFormat:@"%@\n", lines[i]];
-        }
-    }
     MPLogViewController *vc = [[MPLogViewController alloc] init];
-    vc.logText = all;
+    vc.logFiles = @[DAEMON_LOG, PROXY_LOG];
+    vc.logTitles = @[@"接口", @"代理"];
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
     [self presentViewController:nav animated:YES completion:nil];
 }
@@ -195,33 +432,14 @@
                                                               message:@"将删除 daemon.log 与 proxy.log，不可恢复。"
                                                        preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    __weak typeof(self) weakSelf = self;
     [ac addAction:[UIAlertAction actionWithTitle:@"清空" style:UIAlertActionStyleDestructive
                                           handler:^(__unused UIAlertAction *a) {
         NSFileManager *fm = [NSFileManager defaultManager];
         [fm removeItemAtPath:DAEMON_LOG error:NULL];
         [fm removeItemAtPath:PROXY_LOG error:NULL];
-        [weakSelf alertTitle:@"已清空" message:@"日志文件已删除，新日志会重新生成。"];
+        [self reloadSpecifiers];
     }]];
     [self presentViewController:ac animated:YES completion:nil];
-}
-
-#pragma mark - 工具
-
-- (void)alertTitle:(NSString *)title message:(NSString *)msg {
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:title
-                                                               message:msg
-                                                        preferredStyle:UIAlertControllerStyleAlert];
-    [ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-    [self presentViewController:ac animated:YES completion:nil];
-}
-
-- (void)refreshAfter:(NSTimeInterval)sec {
-    __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(sec * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        [weakSelf reloadSpecifiers];
-    });
 }
 
 @end

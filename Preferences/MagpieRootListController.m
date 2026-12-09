@@ -340,6 +340,8 @@ static NSRegularExpression *MPTimeRegex(void) {
 
 @interface MagpieRootListController ()
 - (void)applyServiceLineToSpecifier;
+- (void)appWillEnterForeground:(NSNotification *)n;
+- (void)appDidBecomeActive:(NSNotification *)n;
 @end
 
 @implementation MagpieRootListController
@@ -519,6 +521,33 @@ static NSRegularExpression *MPTimeRegex(void) {
 
 #pragma mark 生命周期
 
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    [nc addObserver:self selector:@selector(appWillEnterForeground:)
+               name:UIApplicationWillEnterForegroundNotification object:nil];
+    [nc addObserver:self selector:@selector(appDidBecomeActive:)
+               name:UIApplicationDidBecomeActiveNotification object:nil];
+}
+
+// 回到前台：系统会重建 section header，必须赶在重绘前写入完整文案
+- (void)appWillEnterForeground:(NSNotification *)__unused n {
+    [self applyServiceLineToSpecifier];
+    [self refreshServiceGroup];
+}
+
+- (void)appDidBecomeActive:(NSNotification *)__unused n {
+    [self applyServiceLineToSpecifier];
+    [self refreshServiceGroup];
+    [self syncSwitchState];
+    if (!self.heartbeatTimer) [self startHeartbeat];   // 后台可能把定时器挂起
+}
+
+- (void)viewWillLayoutSubviews {
+    [super viewWillLayoutSubviews];
+    [self refreshServiceGroup];   // 布局前后各补一次，header 刚建好就写正确文案
+}
+
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     if (!self.didInitialLoad) {
@@ -541,6 +570,7 @@ static NSRegularExpression *MPTimeRegex(void) {
 }
 
 - (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
     [self.pollTimer invalidate];
     [self.heartbeatTimer invalidate];
 }

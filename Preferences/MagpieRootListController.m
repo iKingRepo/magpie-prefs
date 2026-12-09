@@ -932,9 +932,7 @@ static NSRegularExpression *MPTimeRegex(void) {
                 return;
             }
             NSString *body = [NSString stringWithFormat:
-                @"当前 %@，上游最新 %@。
-
-上游只发 macOS 版，iOS 需要重新移植：改 LC_BUILD_VERSION 平台号 + dylib 路径，不能直接替换。",
+                @"当前 %@，上游最新 %@。\n\n上游只发 macOS 版，iOS 需要重新移植：改 LC_BUILD_VERSION 平台号 + dylib 路径，不能直接替换。",
                 local, clean];
             if (wself.presentedViewController != nil) {
                 [wself flashMessage:[NSString stringWithFormat:@"发现新版本 %@", clean]];

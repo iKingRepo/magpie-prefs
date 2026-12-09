@@ -817,6 +817,12 @@ static NSRegularExpression *MPTimeRegex(void) {
     return [NSString stringWithFormat:@"%ld 小时前", age / 3600];
 }
 
+- (void)clearStatsClockInView:(UIView *)view {
+    // header view 会被不同 section 复用，复用前必须把我们的时钟 label 摘掉
+    UILabel *r = (UILabel *)[view viewWithTag:9005];
+    if (r) [r removeFromSuperview];
+}
+
 - (void)applyStatsHeaderToView:(UIView *)view {
     UILabel *left = [self firstLabelIn:view];
     if (!left) return;
@@ -1866,6 +1872,7 @@ static NSRegularExpression *MPTimeRegex(void) {
 // header 即将上屏：这是唯一能保证「一出生就是正确文案」的时机
 - (void)tableView:(UITableView *)__unused tv willDisplayHeaderView:(UIView *)view forSection:(NSInteger)section {
     if (section == [self serviceSectionIndex]) {
+        [self clearStatsClockInView:view];
         UILabel *l = [self firstLabelIn:view];
         if (!l) return;
         [self applyServiceAttributed:l line:[self serviceLine]];
@@ -1879,6 +1886,7 @@ static NSRegularExpression *MPTimeRegex(void) {
         [self applyStatsHeaderToView:view];
         return;
     }
+    [self clearStatsClockInView:view];
 }
 
 - (void)viewWillAppear:(BOOL)animated {

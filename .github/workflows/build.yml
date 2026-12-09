@@ -2,6 +2,15 @@ name: build
 
 on:
   workflow_dispatch:
+    inputs:
+      arch:
+        description: '包架构（隐根设备选 arm64e，普通无根选 arm64）'
+        required: false
+        default: 'iphoneos-arm64e'
+        type: choice
+        options:
+          - iphoneos-arm64e
+          - iphoneos-arm64
   push:
     branches: [ main ]
 
@@ -10,6 +19,14 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Resolve package arch
+        run: |
+          # push 触发时用默认值 arm64e（本机 RootHide 设备的 dpkg 架构）
+          ARCH="${{ github.event.inputs.arch }}"
+          [ -z "$ARCH" ] && ARCH=iphoneos-arm64e
+          echo "PKG_ARCH=$ARCH" >> "$GITHUB_ENV"
+          echo "package arch = $ARCH"
 
       - name: Install Theos
         run: |
@@ -24,6 +41,11 @@ jobs:
       - name: Build
         run: |
           set -euxo pipefail
+          # Theos 的 rootless scheme 固定写 Architecture: iphoneos-arm64，
+          # 隐根设备（dpkg 报 iphoneos-arm64e）装不上，这里按输入覆盖。
+          # 二进制本身是 fat（ARCHS = arm64 arm64e），无需重编。
+          sed -i '' "s/^Architecture: .*/Architecture: ${PKG_ARCH}/" Preferences/control
+          grep '^Architecture:' Preferences/control
           make -C Preferences clean package messages=yes 2>&1 | tee build.log
 
       - name: Verify Mach-O filetype (must be DYLIB)
@@ -44,16 +66,43 @@ jobs:
           mkdir -p /tmp/ctl && dpkg-deb -e "$DEB" /tmp/ctl && ls -la /tmp/ctl
           echo "--- control ---"
           cat /tmp/ctl/control
-          # 断言：必须有 LaunchDaemon / proxy.py / postinst
+
+          # 断言 A：面板本体必须在
+          for f in var/jb/Library/PreferenceBundles/MagpiePrefs.bundle/MagpiePrefs \
+                   var/jb/Library/PreferenceBundles/MagpiePrefs.bundle/Info.plist \
+                   var/jb/Library/PreferenceLoader/Preferences/Magpie.plist; do
+            dpkg-deb -c "$DEB" | grep -q "$f" || { echo "MISSING $f"; exit 1; }
+          done
+
+          # 断言 B：不得包含引擎侧资源（否则与 com.ikingrepo.magpie.engine 冲突）
           for f in var/jb/Library/LaunchDaemons/com.ikingrepo.magpie.plist \
                    var/jb/usr/share/magpie/etc/proxy.py \
                    var/jb/usr/share/magpie/etc/shim.mjs \
                    var/jb/usr/share/magpie/etc/magpie-add.mjs \
-                   var/jb/Library/PreferenceLoader/Preferences/Magpie.plist; do
-            dpkg-deb -c "$DEB" | grep -q "$f" || { echo "MISSING $f"; exit 1; }
+                   var/jb/usr/share/magpie/etc/magpie-start \
+                   var/jb/usr/share/magpie/bin/magpie; do
+            if dpkg-deb -c "$DEB" | grep -q "$f"; then
+              echo "CONFLICT: prefs 包不应包含 $f（归 engine 包）"; exit 1
+            fi
           done
-          test -f /tmp/ctl/postinst || { echo "MISSING postinst"; exit 1; }
-          test -f /tmp/ctl/prerm || { echo "MISSING prerm"; exit 1; }
+
+          # 断言 C：control 必须依赖 engine
+          grep -q 'com.ikingrepo.magpie.engine' /tmp/ctl/control || {
+            echo "MISSING dependency on com.ikingrepo.magpie.engine"; exit 1; }
+
+          # 断言 D：postinst/prerm 不得使用 set -e
+          for s in postinst prerm; do
+            test -f /tmp/ctl/$s || { echo "MISSING $s"; exit 1; }
+            if grep -qE '^[[:space:]]*set[[:space:]]+-e' /tmp/ctl/$s; then
+              echo "ERROR: $s 使用了 set -e"; exit 1
+            fi
+          done
+
+          # 断言 E：不得残留 .jbroot 硬编码
+          if grep -rq '\.jbroot-' /tmp/ctl; then
+            echo "ERROR: 控制脚本含硬编码 .jbroot"; exit 1
+          fi
+
           echo "deb contents OK"
 
       - name: Pack bundle for direct install

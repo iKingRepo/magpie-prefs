@@ -1,0 +1,9 @@
+#!/bin/sh
+# prefs 包不管理守护进程 —— 引擎与 LaunchDaemon 由 com.ikingrepo.magpie.engine
+# 负责，卸载本包时不应停掉正在运行的网关。
+# 这里只让设置 App 卸下面板 bundle。
+
+killall -9 Preferences 2>/dev/null || true
+
+echo "Magpie 设置面板已移除（引擎未受影响）"
+exit 0

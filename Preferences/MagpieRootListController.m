@@ -509,6 +509,7 @@ static NSRegularExpression *MPTimeRegex(void) {
 - (void)appWillEnterForeground:(NSNotification *)n;
 - (void)appDidBecomeActive:(NSNotification *)n;
 - (NSDictionary *)usageStats;
+- (id)requestText:(PSSpecifier *)spec;
 - (id)usageText:(PSSpecifier *)spec;
 - (id)providersText:(PSSpecifier *)spec;
 - (void)copyPanel:(PSSpecifier *)spec;
@@ -829,20 +830,34 @@ static NSRegularExpression *MPTimeRegex(void) {
     return [NSString stringWithFormat:@"%ld", v];
 }
 
+- (id)requestText:(PSSpecifier *)__unused spec {
+    NSDictionary *st = [self usageStats];
+    long req = [st[@"req"] longValue], err = [st[@"err"] longValue];
+    if (req == 0) return @"今日暂无请求";
+    if (err > 0) return [NSString stringWithFormat:@"%ld 次 · 失败 %ld（%.1f%%）",
+                         req, err, 100.0 * (double)err / (double)req];
+    return [NSString stringWithFormat:@"%ld 次 · 全部成功", req];
+}
+
 - (id)usageText:(PSSpecifier *)__unused spec {
     NSDictionary *st = [self usageStats];
-    long req = [st[@"req"] longValue], inT = [st[@"in"] longValue], outT = [st[@"out"] longValue];
-    if (req == 0) return @"今日暂无请求";
-    return [NSString stringWithFormat:@"%ld 次 · %@ / %@",
-            req, [self humanTokens:inT], [self humanTokens:outT]];
+    long req = [st[@"req"] longValue];
+    long inT = [st[@"in"] longValue], outT = [st[@"out"] longValue];
+    if (req == 0) return @"今日暂无用量";
+    return [NSString stringWithFormat:@"输入 %@ · 输出 %@",
+            [self humanTokens:inT], [self humanTokens:outT]];
 }
 
 - (id)providersText:(PSSpecifier *)__unused spec {
     NSDictionary *st = [self usageStats];
     NSInteger cnt = [st[@"providerCount"] integerValue];
-    long err = [st[@"err"] longValue];
-    if (err > 0) return [NSString stringWithFormat:@"%ld 个 · 今日失败 %ld", (long)cnt, err];
-    return [NSString stringWithFormat:@"%ld 个 · 全部正常", (long)cnt];
+    NSDictionary *prov = st[@"providers"];
+    NSInteger active = 0;
+    for (NSString *k in prov) {
+        if ([prov[k][@"req"] longValue] > 0) active++;
+    }
+    if (cnt == 0) return @"尚未配置";
+    return [NSString stringWithFormat:@"%ld 个 · 活跃 %ld", (long)cnt, (long)active];
 }
 
 - (void)showUsageDetail {
@@ -909,10 +924,13 @@ static NSRegularExpression *MPTimeRegex(void) {
             UISheetPresentationControllerDetent *d =
                 [UISheetPresentationControllerDetent customDetentWithIdentifier:@"content"
                     resolver:^CGFloat(id<UISheetPresentationControllerDetentResolutionContext> ctx) {
-                        CGFloat h = 44.0 + 56.0 * (CGFloat)rows + 34.0;
-                        return MIN(h, ctx.maximumDetentValue);
+                        CGFloat content = 44.0 + 56.0 * (CGFloat)rows + 34.0;
+                        CGFloat half    = ctx.maximumDetentValue * 0.5;
+                        CGFloat h       = MAX(content, half);   // 内容不足半屏也展开半屏
+                        return MIN(h, ctx.maximumDetentValue);  // 内容超屏则到上限
                     }];
-            sh.detents = @[d];
+            // 带上 large：用户可以手动上拉到全屏
+            sh.detents = @[d, UISheetPresentationControllerDetent.largeDetent];
         } else {
             sh.detents = @[UISheetPresentationControllerDetent.mediumDetent,
                            UISheetPresentationControllerDetent.largeDetent];
@@ -1350,7 +1368,22 @@ static NSRegularExpression *MPTimeRegex(void) {
         b.enabled = ![self isRestarting];
         b.alpha = b.enabled ? 1.0 : 0.45;
     }
-    if ([ident isEqualToString:@"usageRow"] || [ident isEqualToString:@"providerRow"]) {
+    if ([ident isEqualToString:@"reqRow"]) {
+        // 失败部分单独标红，其余保持默认色
+        NSString *txt = [self requestText:nil];
+        NSRange r = [txt rangeOfString:@"失败"];
+        if (r.location != NSNotFound) {
+            NSMutableAttributedString *as = [[NSMutableAttributedString alloc] initWithString:txt];
+            [as addAttribute:NSForegroundColorAttributeName
+                        value:[UIColor systemRedColor]
+                        range:NSMakeRange(r.location, txt.length - r.location)];
+            cell.detailTextLabel.attributedText = as;
+        } else {
+            cell.detailTextLabel.attributedText = nil;
+        }
+    }
+    if ([ident isEqualToString:@"usageRow"] || [ident isEqualToString:@"providerRow"]
+        || [ident isEqualToString:@"reqRow"]) {
         cell.userInteractionEnabled = YES;
         cell.contentView.userInteractionEnabled = YES;
         UIButton *hit = (UIButton *)[cell.contentView viewWithTag:9002];
@@ -1370,7 +1403,8 @@ static NSRegularExpression *MPTimeRegex(void) {
 
 - (void)statsHitTapped:(UIButton *)sender {
     NSString *ident = sender.accessibilityLabel;
-    if ([ident isEqualToString:@"usageRow"])        [self showUsageDetail];
+    if ([ident isEqualToString:@"usageRow"] || [ident isEqualToString:@"reqRow"])
+        [self showUsageDetail];
     else if ([ident isEqualToString:@"providerRow"]) [self showProviderDetail];
 }
 

@@ -33,6 +33,29 @@ jobs:
           echo "binary: $BIN"
           python3 tools/macho_filetype.py "$BIN"
 
+      - name: Verify deb contents
+        run: |
+          set -euxo pipefail
+          DEB=$(ls Preferences/packages/*.deb | head -1)
+          echo "deb: $DEB"
+          echo "--- payload ---"
+          dpkg-deb -c "$DEB"
+          echo "--- control scripts ---"
+          mkdir -p /tmp/ctl && dpkg-deb -e "$DEB" /tmp/ctl && ls -la /tmp/ctl
+          echo "--- control ---"
+          cat /tmp/ctl/control
+          # 断言：必须有 LaunchDaemon / proxy.py / postinst
+          for f in var/jb/Library/LaunchDaemons/com.ikingrepo.magpie.plist \
+                   var/jb/usr/share/magpie/etc/proxy.py \
+                   var/jb/usr/share/magpie/etc/shim.mjs \
+                   var/jb/usr/share/magpie/etc/magpie-add.mjs \
+                   var/jb/Library/PreferenceLoader/Preferences/Magpie.plist; do
+            dpkg-deb -c "$DEB" | grep -q "$f" || { echo "MISSING $f"; exit 1; }
+          done
+          test -f /tmp/ctl/postinst || { echo "MISSING postinst"; exit 1; }
+          test -f /tmp/ctl/prerm || { echo "MISSING prerm"; exit 1; }
+          echo "deb contents OK"
+
       - name: Pack bundle for direct install
         run: |
           set -euxo pipefail

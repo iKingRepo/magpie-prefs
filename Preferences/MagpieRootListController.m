@@ -1013,8 +1013,7 @@ static NSRegularExpression *MPTimeRegex(void) {
             NSString *clean = [tag hasPrefix:@"v"] ? [tag substringFromIndex:1] : tag;
             wself.latestVersion = clean;
             wself.updateCheckedAt = [[NSDate date] timeIntervalSince1970];
-            PSSpecifier *v = [wself specifierWithID:@"magpieVerRow"];
-            if (v) [wself reloadSpecifier:v];
+            [wself refreshVersionRow];   // 原地改按钮，reloadSpecifier 对 accessoryView 无效
 
             NSString *local = [wself localVersion];
             if ([clean isEqualToString:local]) {

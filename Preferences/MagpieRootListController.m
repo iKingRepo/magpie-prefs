@@ -768,9 +768,11 @@ static NSRegularExpression *MPTimeRegex(void) {
     df.dateFormat = @"HH:mm:ss";
     right.text = [NSString stringWithFormat:@"更新于 %@", [df stringFromDate:[NSDate date]]];
     right.font = left.font;
-    CGFloat w = view.bounds.size.width - 32.0;
+    // 与下方 cell 内容区右边界对齐：卡片 16pt 外边距 + 16pt 内边距 = 32pt
+    CGFloat inset = 32.0;
+    CGFloat w = view.bounds.size.width - inset * 2.0;
     CGFloat h = left.frame.size.height > 0 ? left.frame.size.height : 18.0;
-    if (w > 0) right.frame = CGRectMake(16.0, left.frame.origin.y, w, h);
+    if (w > 0) right.frame = CGRectMake(inset, left.frame.origin.y, w, h);
     [view bringSubviewToFront:right];
 }
 

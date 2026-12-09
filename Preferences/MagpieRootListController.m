@@ -791,20 +791,23 @@ static NSRegularExpression *MPTimeRegex(void) {
         [as addAttribute:NSForegroundColorAttributeName
                     value:[UIColor systemRedColor] range:accent];
     }
-    cell.detailTextLabel.attributedText = as;
+    if (![cell.detailTextLabel.attributedText isEqualToAttributedString:as]) {
+        cell.detailTextLabel.attributedText = as;
+    }
 }
 
 - (void)applyStatsColors {
     UITableView *tv = [self findTableView:self.view];
     if (!tv) return;
     for (UITableViewCell *c in tv.visibleCells) {
-        NSString *lab = c.textLabel.text;
-        NSString *ident = nil;
-        if ([lab isEqualToString:@"今日请求"])      ident = @"reqRow";
-        else if ([lab isEqualToString:@"今日用量"])  ident = @"usageRow";
-        else if ([lab isEqualToString:@"累计统计"])  ident = @"totalRow";
-        else if ([lab isEqualToString:@"供应商数"])  ident = @"providerRow";
-        if (ident) [self dyeStatsCell:c ident:ident];
+        NSIndexPath *ip = [tv indexPathForCell:c];
+        if (!ip) continue;
+        PSSpecifier *sp = [self specifierAtIndexPath:ip];
+        NSString *ident = [sp propertyForKey:@"id"];
+        if ([ident isEqualToString:@"reqRow"] || [ident isEqualToString:@"usageRow"]
+            || [ident isEqualToString:@"totalRow"] || [ident isEqualToString:@"providerRow"]) {
+            [self dyeStatsCell:c ident:ident];
+        }
     }
 }
 
@@ -937,10 +940,9 @@ static NSRegularExpression *MPTimeRegex(void) {
             [wself applyStatsColors];              // 兜底：颜色被重置时补回来
         }
         if (wself.statsTick % 30 == 0) {           // 0.5s × 30 = 15s
-            PSSpecifier *u = [wself specifierWithID:@"usageRow"];
-            PSSpecifier *p = [wself specifierWithID:@"providerRow"];
-            if (u) [wself reloadSpecifier:u];
-            if (p) [wself reloadSpecifier:p];
+            // 不 reload：reloadSpecifier 会重建 cell，PSStaticTextCell 把 textColor 重置为灰
+            // 原地重绘即可，dyeStatsCell 内部会重新取数并上色
+            [wself applyStatsColors];
         }
     }];
     self.heartbeatTimer = t;
@@ -1041,14 +1043,7 @@ static NSRegularExpression *MPTimeRegex(void) {
             wself.statsCache = st;
             wself.statsAt = [[NSDate date] timeIntervalSince1970];   // 真实解析完成时刻
             wself.statsReloading = NO;
-            for (NSString *ident in @[@"reqRow", @"usageRow", @"providerRow"]) {
-                PSSpecifier *sp = [wself specifierWithID:ident];
-                if (sp) [wself reloadSpecifier:sp];
-            }
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)),
-                           dispatch_get_main_queue(), ^{
-                [wself applyStatsColors];      // reload 后 cell 可能重置文本，补一次染色
-            });
+            [wself applyStatsColors];          // 原地重绘，不重建 cell
             [wself refreshStatsHeader];
         });
     });
@@ -1274,8 +1269,7 @@ static NSRegularExpression *MPTimeRegex(void) {
                 wself.totalCache = st;
                 wself.totalAt = [[NSDate date] timeIntervalSince1970];
                 wself.totalLoading = NO;
-                PSSpecifier *t = [wself specifierWithID:@"totalRow"];
-                if (t) [wself reloadSpecifier:t];
+                [wself applyStatsColors];      // 原地重绘，保持 secondaryLabelColor
             });
         });
     }

@@ -502,6 +502,9 @@ static NSRegularExpression *MPTimeRegex(void) {
 @property (nonatomic, strong) NSMutableArray<NSString *> *restoreBakDirs;
 @property (nonatomic, assign) BOOL restoreRollbackPending;
 @property (nonatomic, assign) NSTimeInterval restoreDeadline;
+@property (nonatomic, strong) NSDictionary *totalCache;
+@property (nonatomic, assign) NSTimeInterval totalAt;
+@property (nonatomic, assign) BOOL totalLoading;
 @end
 
 @interface MagpieRootListController ()
@@ -510,6 +513,9 @@ static NSRegularExpression *MPTimeRegex(void) {
 - (void)appDidBecomeActive:(NSNotification *)n;
 - (NSDictionary *)usageStats;
 - (id)requestText:(PSSpecifier *)spec;
+- (id)totalText:(PSSpecifier *)spec;
+- (NSString *)humanCount:(long)n;
+- (NSDictionary *)computeTotalStats;
 - (id)usageText:(PSSpecifier *)spec;
 - (id)providersText:(PSSpecifier *)spec;
 - (void)copyPanel:(PSSpecifier *)spec;
@@ -834,9 +840,62 @@ static NSRegularExpression *MPTimeRegex(void) {
     NSDictionary *st = [self usageStats];
     long req = [st[@"req"] longValue], err = [st[@"err"] longValue];
     if (req == 0) return @"今日暂无请求";
-    if (err > 0) return [NSString stringWithFormat:@"%ld 次 · 失败 %ld（%.1f%%）",
-                         req, err, 100.0 * (double)err / (double)req];
+    if (err > 0) return [NSString stringWithFormat:@"%ld 次 · 失败 %ld 次", req, err];
     return [NSString stringWithFormat:@"%ld 次 · 全部成功", req];
+}
+
+- (NSString *)humanCount:(long)n {
+    NSNumberFormatter *f = [[NSNumberFormatter alloc] init];
+    f.numberStyle = NSNumberFormatterDecimalStyle;
+    return [f stringFromNumber:@(n)] ?: [NSString stringWithFormat:@"%ld", n];
+}
+
+- (NSDictionary *)computeTotalStats {
+    NSString *raw = [NSString stringWithContentsOfFile:USAGE_FILE
+                                               encoding:NSUTF8StringEncoding error:NULL];
+    if (!raw.length) return @{@"req": @0, @"in": @0, @"out": @0, @"err": @0};
+    long req = 0, inT = 0, outT = 0, err = 0;
+    NSArray<NSString *> *lines = [raw componentsSeparatedByString:@"\n"];
+    for (NSString *ln in lines) {
+        if (ln.length < 10) continue;
+        NSData *d = [ln dataUsingEncoding:NSUTF8StringEncoding];
+        id o = [NSJSONSerialization JSONObjectWithData:d options:0 error:NULL];
+        if (![o isKindOfClass:[NSDictionary class]]) continue;
+        if (![o[@"t"] isKindOfClass:[NSString class]]) continue;
+        req++;
+        inT  += [o[@"in"] longValue];
+        outT += [o[@"out"] longValue];
+        long sc = [o[@"status"] longValue];
+        if (sc != 0 && sc != 200) err++;
+    }
+    return @{@"req": @(req), @"in": @(inT), @"out": @(outT), @"err": @(err)};
+}
+
+- (id)totalText:(PSSpecifier *)__unused spec {
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    BOOL stale = (self.totalCache == nil || now - self.totalAt > 300.0);
+    if (stale && !self.totalLoading) {
+        self.totalLoading = YES;
+        __weak typeof(self) wself = self;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            NSDictionary *st = [wself computeTotalStats];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                wself.totalCache = st;
+                wself.totalAt = [[NSDate date] timeIntervalSince1970];
+                wself.totalLoading = NO;
+                PSSpecifier *t = [wself specifierWithID:@"totalRow"];
+                if (t) [wself reloadSpecifier:t];
+            });
+        });
+    }
+    NSDictionary *c = self.totalCache;
+    if (!c) return @"统计中···";
+    long req = [c[@"req"] longValue];
+    if (req == 0) return @"暂无记录";
+    return [NSString stringWithFormat:@"%@ 次 · %@ / %@",
+            [self humanCount:req],
+            [self humanTokens:[c[@"in"] longValue]],
+            [self humanTokens:[c[@"out"] longValue]]];
 }
 
 - (id)usageText:(PSSpecifier *)__unused spec {
@@ -1368,12 +1427,23 @@ static NSRegularExpression *MPTimeRegex(void) {
         b.enabled = ![self isRestarting];
         b.alpha = b.enabled ? 1.0 : 0.45;
     }
+    if ([ident isEqualToString:@"reqRow"] || [ident isEqualToString:@"usageRow"]
+        || [ident isEqualToString:@"totalRow"] || [ident isEqualToString:@"providerRow"]) {
+        // 等宽数字：刷新时数值宽度不跳，视觉更稳
+        UIFont *mono = [UIFont monospacedDigitSystemFontOfSize:15.0
+                                                         weight:UIFontWeightRegular];
+        cell.detailTextLabel.font = mono;
+    }
     if ([ident isEqualToString:@"reqRow"]) {
         // 失败部分单独标红，其余保持默认色
         NSString *txt = [self requestText:nil];
         NSRange r = [txt rangeOfString:@"失败"];
         if (r.location != NSNotFound) {
+            UIFont *mono = [UIFont monospacedDigitSystemFontOfSize:15.0
+                                                             weight:UIFontWeightRegular];
             NSMutableAttributedString *as = [[NSMutableAttributedString alloc] initWithString:txt];
+            [as addAttribute:NSFontAttributeName value:mono
+                        range:NSMakeRange(0, txt.length)];
             [as addAttribute:NSForegroundColorAttributeName
                         value:[UIColor systemRedColor]
                         range:NSMakeRange(r.location, txt.length - r.location)];

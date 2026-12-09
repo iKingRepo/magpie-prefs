@@ -404,8 +404,7 @@ static NSRegularExpression *MPTimeRegex(void) {
     [super viewDidLoad];
     self.fm = [NSFileManager defaultManager];
     self.paths = [[MPBackupListViewController scanBackups] mutableCopy] ?: [NSMutableArray array];
-    self.title = [NSString stringWithFormat:@"%@（%lu）", self.modeTitle ?: @"备份",
-                  (unsigned long)self.paths.count];
+    self.title = self.modeTitle ?: @"备份";
     self.tableView = [[UITableView alloc] initWithFrame:self.view.bounds style:UITableViewStyleInsetGrouped];
     self.tableView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     self.tableView.delegate = self;
@@ -470,8 +469,6 @@ static NSRegularExpression *MPTimeRegex(void) {
         BOOL ok = [wself.fm removeItemAtPath:p error:NULL];
         if (ok) [wself.paths removeObjectAtIndex:ip.row];
         [tv deleteRowsAtIndexPaths:@[ip] withRowAnimation:UITableViewRowAnimationAutomatic];
-        wself.title = [NSString stringWithFormat:@"%@（%lu）", wself.modeTitle ?: @"备份",
-                       (unsigned long)wself.paths.count];
         done(ok);
     }];
     return [UISwipeActionsConfiguration configurationWithActions:@[del]];
@@ -496,6 +493,7 @@ static NSRegularExpression *MPTimeRegex(void) {
 @property (nonatomic, assign) int healAttempts;
 @property (nonatomic, assign) NSTimeInterval lastHealAt;
 @property (nonatomic, assign) NSUInteger statsTick;
+@property (nonatomic, assign) NSInteger refreshRetry;
 @end
 
 @interface MagpieRootListController ()
@@ -622,15 +620,21 @@ static NSRegularExpression *MPTimeRegex(void) {
 #pragma mark 状态行（单行 + SF 心跳图标）
 
 - (NSString *)serviceLine {
-    NSString *cn;
+    // 过渡态：只显示意图态 + 旧 PID（便于确认重启是否换进程），
+    // 不拼心跳/运行时长——这些来自旧 status.json，会误导。
     if (self.pendingPhase) {
-        cn = self.pendingPhase;
-    } else {
-        NSString *ph = [self currentPhase];
-        cn = [self phaseChinese:ph];
-        if ([ph isEqualToString:@"stopped"] || [ph isEqualToString:@"unknown"])
-            return [NSString stringWithFormat:@"服务：%@", cn];
+        NSDictionary *pst = [self statusDict];
+        long ppid = [pst[@"pid"] longValue];
+        NSMutableString *ps = [NSMutableString stringWithFormat:@"服务：%@", self.pendingPhase];
+        if (ppid > 0) [ps appendFormat:@"  PID: %ld", ppid];
+        return ps;
     }
+
+    NSString *ph = [self currentPhase];
+    NSString *cn = [self phaseChinese:ph];
+    if ([ph isEqualToString:@"stopped"] || [ph isEqualToString:@"unknown"])
+        return [NSString stringWithFormat:@"服务：%@", cn];
+
     NSDictionary *st = [self statusDict];
     long pid   = [st[@"pid"] longValue];
     long ts    = [st[@"ts"] longValue];
@@ -675,6 +679,16 @@ static NSRegularExpression *MPTimeRegex(void) {
     return nil;
 }
 
+- (NSInteger)serviceSectionIndex {
+    NSInteger idx = 0;
+    for (PSSpecifier *sp in [self cachedSpecs]) {
+        NSString *i = [sp propertyForKey:@"id"];
+        if (i && [i isEqualToString:@"serviceGroup"]) return idx;
+        if ([[sp propertyForKey:@"cell"] isEqualToString:@"PSGroupCell"]) idx++;
+    }
+    return 0;
+}
+
 - (void)refreshServiceGroup {
     NSString *line = [self serviceLine];
     [self applyServiceLineToSpecifier];
@@ -682,35 +696,45 @@ static NSRegularExpression *MPTimeRegex(void) {
     UITableView *tv = [self findTableView:self.view];
     if (!tv) return;
 
-    // 服务组固定是第 0 个 section，直接按索引定位，不依赖表头初始文案
-    BOOL painted = NO;
-    UIView *hv = [tv numberOfSections] > 0 ? [tv headerViewForSection:0] : nil;
+    NSInteger sec = [self serviceSectionIndex];
+    UIView *hv = [tv numberOfSections] > sec ? [tv headerViewForSection:sec] : nil;
     UILabel *l = hv ? [self firstLabelIn:hv] : nil;
-    if (l) {
-        l.text = line;
-        l.numberOfLines = 1;
-        l.lineBreakMode = NSLineBreakByClipping;
-        CGFloat w = hv.bounds.size.width - 32.0;
-        if (w > 0) l.frame = CGRectMake(16.0, l.frame.origin.y, w, l.frame.size.height);
-        painted = YES;
+    if (!l) {
+        // header 尚未布局：下一轮 runloop 再试一次（最多一次，避免死循环）
+        if (self.refreshRetry < 1) {
+            self.refreshRetry++;
+            __weak typeof(self) wself = self;
+            dispatch_async(dispatch_get_main_queue(), ^{ [wself refreshServiceGroup]; });
+        }
+        self.lastServiceLine = nil;
+        return;
     }
-    self.lastServiceLine = painted ? line : nil;   // 未画上则清缓存，下次心跳重试
+    self.refreshRetry = 0;
+    if (![l.text isEqualToString:line]) l.text = line;
+    l.numberOfLines = 1;
+    l.lineBreakMode = NSLineBreakByClipping;
+    CGFloat w = hv.bounds.size.width - 32.0;
+    if (w > 0) l.frame = CGRectMake(16.0, l.frame.origin.y, w, l.frame.size.height);
+    self.lastServiceLine = line;
 }
 
 - (void)startHeartbeat {
     [self.heartbeatTimer invalidate];
     __weak typeof(self) wself = self;
-    self.heartbeatTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *t) {
+    // 必须挂 NSRunLoopCommonModes：默认模式在滚动/触摸（UITrackingRunLoopMode）时会被挂起
+    NSTimer *t = [NSTimer timerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *timer) {
         [wself refreshServiceGroup];
         [wself autoHealTick];
         wself.statsTick++;
-        if (wself.statsTick % 15 == 0) {
-            PSSpecifier *u = [self specifierWithID:@"usageRow"];
-            PSSpecifier *p = [self specifierWithID:@"providerRow"];
+        if (wself.statsTick % 30 == 0) {           // 0.5s × 30 = 15s
+            PSSpecifier *u = [wself specifierWithID:@"usageRow"];
+            PSSpecifier *p = [wself specifierWithID:@"providerRow"];
             if (u) [wself reloadSpecifier:u];
             if (p) [wself reloadSpecifier:p];
         }
     }];
+    self.heartbeatTimer = t;
+    [[NSRunLoop mainRunLoop] addTimer:t forMode:NSRunLoopCommonModes];
 }
 
 #pragma mark 统计
@@ -1251,7 +1275,7 @@ static NSRegularExpression *MPTimeRegex(void) {
 
 // header 即将上屏：这是唯一能保证「一出生就是正确文案」的时机
 - (void)tableView:(UITableView *)__unused tv willDisplayHeaderView:(UIView *)view forSection:(NSInteger)section {
-    if (section != 0) return;
+    if (section != [self serviceSectionIndex]) return;
     UILabel *l = [self firstLabelIn:view];
     if (!l) return;
     NSString *line = [self serviceLine];
@@ -1271,10 +1295,6 @@ static NSRegularExpression *MPTimeRegex(void) {
     self.lastServiceLine = nil;
     [self refreshServiceGroup];
     [self syncSwitchState];
-    PSSpecifier *rr = [self specifierWithID:@"restoreRow"];
-    if (rr) [self reloadSpecifier:rr];
-    PSSpecifier *er = [self specifierWithID:@"exportRow"];
-    if (er) [self reloadSpecifier:er];
     [self startPolling];
     [self startHeartbeat];
 }
@@ -1337,9 +1357,11 @@ static NSRegularExpression *MPTimeRegex(void) {
 - (void)startPolling {
     [self.pollTimer invalidate];
     __weak typeof(self) wself = self;
-    self.pollTimer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t) {
-        [wself pollTick:t];
+    NSTimer *t = [NSTimer timerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *timer) {
+        [wself pollTick:timer];
     }];
+    self.pollTimer = t;
+    [[NSRunLoop mainRunLoop] addTimer:t forMode:NSRunLoopCommonModes];
 }
 
 - (void)pollTick:(NSTimer *)timer {

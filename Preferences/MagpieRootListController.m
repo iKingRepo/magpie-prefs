@@ -471,29 +471,24 @@ static NSRegularExpression *MPTimeRegex(void) {
     PSSpecifier *sp = [self specifierWithID:@"serviceGroup"];
     if (!sp) return;
     NSString *line = [self serviceLine];
-    if ([line isEqualToString:self.lastServiceLine ?: @""]) return;   // 文案未变不重绘
     [sp setProperty:line forKey:@"label"];
 
     UITableView *tv = [self findTableView:self.view];
     if (!tv) return;
 
+    // 服务组固定是第 0 个 section，直接按索引定位，不依赖表头初始文案
     BOOL painted = NO;
-    for (NSInteger i = 0; i < [tv numberOfSections]; i++) {
-        UIView *hv = [tv headerViewForSection:i];
-        UILabel *l = hv ? [self firstLabelIn:hv] : nil;
-        if (l && [l.text hasPrefix:@"服务"]) {
-            l.text = line;
-            l.numberOfLines = 1;
-            l.lineBreakMode = NSLineBreakByClipping;
-            CGFloat w = hv.bounds.size.width - 32.0;
-            if (w > 0) l.frame = CGRectMake(16.0, l.frame.origin.y, w, l.frame.size.height);
-            painted = YES;
-            break;
-        }
+    UIView *hv = [tv numberOfSections] > 0 ? [tv headerViewForSection:0] : nil;
+    UILabel *l = hv ? [self firstLabelIn:hv] : nil;
+    if (l) {
+        l.text = line;
+        l.numberOfLines = 1;
+        l.lineBreakMode = NSLineBreakByClipping;
+        CGFloat w = hv.bounds.size.width - 32.0;
+        if (w > 0) l.frame = CGRectMake(16.0, l.frame.origin.y, w, l.frame.size.height);
+        painted = YES;
     }
-    if (painted) self.lastServiceLine = line;
-    // 表头尚未创建时不重建整表：specifier 的 label 已更新，
-    // 下一次系统重建会直接取到正确文案，避免闪烁。
+    self.lastServiceLine = painted ? line : nil;   // 未画上则清缓存，下次心跳重试
 }
 
 - (void)startHeartbeat {
@@ -517,11 +512,8 @@ static NSRegularExpression *MPTimeRegex(void) {
         [self reloadSpecifiers];
     }
     self.lastServiceLine = nil;
-    __weak typeof(self) wself = self;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [wself refreshServiceGroup];
-        [wself syncSwitchState];
-    });
+    [self refreshServiceGroup];
+    [self syncSwitchState];
     [self startPolling];
     [self startHeartbeat];
 }

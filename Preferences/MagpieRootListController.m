@@ -745,19 +745,33 @@ static NSRegularExpression *MPTimeRegex(void) {
     l.attributedText = as;
 }
 
-- (void)applyStatsAttributed:(UILabel *)l {
+- (void)applyStatsHeaderToView:(UIView *)view {
+    UILabel *left = [self firstLabelIn:view];
+    if (!left) return;
+    left.text = @"统计";
+    left.textColor = [UIColor labelColor];
+    if (!left.font) left.font = [UIFont systemFontOfSize:13.0];
+    left.numberOfLines = 1;
+
+    // 右侧单独一个 label，右对齐显示更新时间
+    UILabel *right = (UILabel *)[view viewWithTag:9005];
+    if (!right) {
+        right = [[UILabel alloc] initWithFrame:CGRectZero];
+        right.tag = 9005;
+        right.textAlignment = NSTextAlignmentRight;
+        right.textColor = [UIColor secondaryLabelColor];
+        right.backgroundColor = [UIColor clearColor];
+        right.numberOfLines = 1;
+        [view addSubview:right];
+    }
     NSDateFormatter *df = [[NSDateFormatter alloc] init];
     df.dateFormat = @"HH:mm:ss";
-    NSString *t = [df stringFromDate:[NSDate date]];
-    NSString *full = [NSString stringWithFormat:@"统计    更新于 %@", t];
-    UIFont *font = l.font ?: [UIFont systemFontOfSize:13.0];
-    NSMutableAttributedString *as = [[NSMutableAttributedString alloc] initWithString:full];
-    [as addAttribute:NSFontAttributeName value:font range:NSMakeRange(0, full.length)];
-    [as addAttribute:NSForegroundColorAttributeName value:[UIColor secondaryLabelColor]
-                range:NSMakeRange(2, full.length - 2)];
-    l.attributedText = as;
-    l.numberOfLines = 1;
-    l.lineBreakMode = NSLineBreakByClipping;
+    right.text = [NSString stringWithFormat:@"更新于 %@", [df stringFromDate:[NSDate date]]];
+    right.font = left.font;
+    CGFloat w = view.bounds.size.width - 32.0;
+    CGFloat h = left.frame.size.height > 0 ? left.frame.size.height : 18.0;
+    if (w > 0) right.frame = CGRectMake(16.0, left.frame.origin.y, w, h);
+    [view bringSubviewToFront:right];
 }
 
 - (void)refreshStatsHeader {
@@ -766,11 +780,8 @@ static NSRegularExpression *MPTimeRegex(void) {
     NSInteger sec = [self statsSectionIndex];
     if ([tv numberOfSections] <= sec) return;
     UIView *hv = [tv headerViewForSection:sec];
-    UILabel *l = hv ? [self firstLabelIn:hv] : nil;
-    if (!l) return;
-    [self applyStatsAttributed:l];
-    CGFloat w = hv.bounds.size.width - 32.0;
-    if (w > 0) l.frame = CGRectMake(16.0, l.frame.origin.y, w, l.frame.size.height);
+    if (!hv) return;
+    [self applyStatsHeaderToView:hv];
 }
 
 - (UIColor *)serviceDotColor {
@@ -1656,6 +1667,7 @@ static NSRegularExpression *MPTimeRegex(void) {
     __weak typeof(self) wself = self;
     dispatch_async(dispatch_get_main_queue(), ^{
         [wself refreshServiceGroup];
+        [wself refreshStatsHeader];
     });
 }
 
@@ -1803,11 +1815,7 @@ static NSRegularExpression *MPTimeRegex(void) {
         return;
     }
     if (section == [self statsSectionIndex]) {
-        UILabel *l = [self firstLabelIn:view];
-        if (!l) return;
-        [self applyStatsAttributed:l];
-        CGFloat w = view.bounds.size.width - 32.0;
-        if (w > 0) l.frame = CGRectMake(16.0, l.frame.origin.y, w, l.frame.size.height);
+        [self applyStatsHeaderToView:view];
         return;
     }
 }

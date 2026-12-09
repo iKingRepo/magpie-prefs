@@ -1,9 +1,10 @@
 Package: com.ikingrepo.magpie.prefs
 Name: Magpie 设置面板
-Depends: mobilesubstrate, preferenceloader, firmware (>= 15.0), python3
+Depends: firmware (>= 15.0), mobilesubstrate, preferenceloader, com.ikingrepo.magpie.engine (>= 0.1.5868)
 Version: 0.0.32
 Architecture: iphoneos-arm64
-Description: Magpie 网关的设置入口与守护进程 — 启停网关、查看状态、打开面板、备份恢复。
+Description: Magpie 网关的设置入口 — 启停网关、查看状态、打开面板、备份恢复。
 Maintainer: iKingRepo
 Author: iKingRepo
-Section: 插件配置
+Section: Tweaks
+Priority: optional

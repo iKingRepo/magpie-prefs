@@ -632,8 +632,17 @@ static NSRegularExpression *MPTimeRegex(void) {
 
     NSString *ph = [self currentPhase];
     NSString *cn = [self phaseChinese:ph];
-    if ([ph isEqualToString:@"stopped"] || [ph isEqualToString:@"unknown"])
+    if ([ph isEqualToString:@"stopped"] || [ph isEqualToString:@"unknown"]) {
+        // 开关已开但 status.json 还是旧的 stopped：说明守护进程正在拉起（装机/外部重启）
+        if ([[self flagValue] isEqualToString:@"1"]) {
+            NSDictionary *sst = [self statusDict];
+            long sts = [sst[@"ts"] longValue];
+            long sage = sts > 0 ? (long)([[NSDate date] timeIntervalSince1970] - sts) : -1;
+            if (sage < 0 || sage <= 8) return @"服务：启动中···";
+            return @"服务：未运行（开关已开）";
+        }
         return [NSString stringWithFormat:@"服务：%@", cn];
+    }
 
     NSDictionary *st = [self statusDict];
     long pid   = [st[@"pid"] longValue];

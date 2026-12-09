@@ -624,14 +624,20 @@ static NSRegularExpression *MPTimeRegex(void) {
     UITableView *tv = [self findTableView:self.view];
     if (!tv) return;
     for (UITableViewCell *c in tv.visibleCells) {
-        if (![c isKindOfClass:[PSSwitchTableCell class]]) continue;
-        UISwitch *sw = nil;
-        for (UIView *v in c.contentView.subviews) {
-            if ([v isKindOfClass:[UISwitch class]]) { sw = (UISwitch *)v; break; }
-        }
-        if (sw && sw.on != want) [sw setOn:want animated:NO];
+        UISwitch *sw = [self findSwitch:c];
+        if (!sw) continue;
+        if (sw.on != want) [sw setOn:want animated:NO];
         break;
     }
+}
+
+- (UISwitch *)findSwitch:(UIView *)root {
+    if ([root isKindOfClass:[UISwitch class]]) return (UISwitch *)root;
+    for (UIView *v in root.subviews) {
+        UISwitch *s = [self findSwitch:v];
+        if (s) return s;
+    }
+    return nil;
 }
 
 #pragma mark 其它操作

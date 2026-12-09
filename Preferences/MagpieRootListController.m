@@ -524,6 +524,7 @@ static NSRegularExpression *MPTimeRegex(void) {
 - (NSString *)localVersion;
 - (NSString *)pluginVersionText:(PSSpecifier *)spec;
 - (void)refreshVersionRow;
+- (void)styleVersionButton:(UIButton *)b;
 - (void)showUpdateHint;
 - (void)checkUpdateTapped:(UIButton *)b;
 - (void)checkUpdate:(PSSpecifier *)spec;
@@ -893,9 +894,38 @@ static NSRegularExpression *MPTimeRegex(void) {
     return v;
 }
 
+- (void)styleVersionButton:(UIButton *)b {
+    NSString *title; UIColor *tint; BOOL on = YES;
+    if (self.updateChecking) {
+        title = @"检查中···"; tint = [UIColor secondaryLabelColor]; on = NO;
+    } else if (self.updateFailedFlash) {
+        title = @"检查失败"; tint = [UIColor systemRedColor];
+    } else if (self.updateNoNewFlash) {
+        title = @"无新版本"; tint = [UIColor systemGreenColor];
+    } else if (self.latestVersion.length &&
+               ![[self localVersion] isEqualToString:self.latestVersion]) {
+        title = @"有新版本"; tint = [UIColor systemOrangeColor];
+    } else {
+        title = @"检查更新"; tint = [UIColor systemBlueColor];
+    }
+    [b setTitle:title forState:UIControlStateNormal];
+    [b setTitleColor:tint forState:UIControlStateNormal];
+    b.enabled = on;
+    b.alpha = on ? 1.0 : 0.45;
+    [b sizeToFit];
+}
+
 - (void)refreshVersionRow {
-    PSSpecifier *v = [self specifierWithID:@"magpieVerRow"];
-    if (v) [self reloadSpecifier:v];
+    // 不重建 cell：accessoryView 在 reload 后容易不刷新，直接改按钮对象
+    UITableView *tv = [self findTableView:self.view];
+    if (!tv) return;
+    NSString *verText = [self versionText:nil];
+    for (UITableViewCell *c in tv.visibleCells) {
+        UIButton *b = (UIButton *)c.accessoryView;
+        if (![b isKindOfClass:[UIButton class]] || b.tag != 9004) continue;
+        [self styleVersionButton:b];
+        c.detailTextLabel.text = verText;
+    }
 }
 
 - (void)showUpdateHint {
@@ -1581,8 +1611,9 @@ static NSRegularExpression *MPTimeRegex(void) {
     }
     if ([ident isEqualToString:@"magpieVerRow"]) {
         UIButton *b = (UIButton *)cell.accessoryView;
-        if (![b isKindOfClass:[UIButton class]]) {
+        if (![b isKindOfClass:[UIButton class]] || b.tag != 9004) {
             b = [UIButton buttonWithType:UIButtonTypeCustom];
+            b.tag = 9004;
             b.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
             b.contentEdgeInsets = UIEdgeInsetsMake(4.0, 11.0, 4.0, 11.0);
             b.layer.cornerRadius = 13.0;
@@ -1592,24 +1623,7 @@ static NSRegularExpression *MPTimeRegex(void) {
          forControlEvents:UIControlEventTouchUpInside];
             cell.accessoryView = b;
         }
-        NSString *title; UIColor *tint; BOOL on = YES;
-        if (self.updateChecking) {
-            title = @"检查中···"; tint = [UIColor secondaryLabelColor]; on = NO;
-        } else if (self.updateFailedFlash) {
-            title = @"检查失败"; tint = [UIColor systemRedColor];
-        } else if (self.updateNoNewFlash) {
-            title = @"无新版本"; tint = [UIColor systemGreenColor];
-        } else if (self.latestVersion.length &&
-                   ![[self localVersion] isEqualToString:self.latestVersion]) {
-            title = @"有新版本"; tint = [UIColor systemOrangeColor];
-        } else {
-            title = @"检查更新"; tint = [UIColor systemBlueColor];
-        }
-        [b setTitle:title forState:UIControlStateNormal];
-        [b setTitleColor:tint forState:UIControlStateNormal];
-        b.enabled = on;
-        b.alpha = on ? 1.0 : 0.45;
-        [b sizeToFit];
+        [self styleVersionButton:b];
     }
     if ([ident isEqualToString:@"pluginVerRow"]) {
         cell.detailTextLabel.font = [UIFont monospacedDigitSystemFontOfSize:15.0

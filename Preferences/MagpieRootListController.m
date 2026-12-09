@@ -679,12 +679,13 @@ static NSRegularExpression *MPTimeRegex(void) {
 
 - (void)copyPanel:(PSSpecifier *)__unused spec {
     [UIPasteboard generalPasteboard].string = PANEL_URL;
-    [self flashMessage:@"已复制面板地址（含密码）"];
+    [self flashMessage:[NSString stringWithFormat:@"已复制：%@", PANEL_URL]];
 }
 
 - (void)copyGateway:(PSSpecifier *)__unused spec {
-    [UIPasteboard generalPasteboard].string = @"http://127.0.0.1:3425/v1";
-    [self flashMessage:@"已复制网关地址"];
+    NSString *u = @"http://127.0.0.1:3425/v1";
+    [UIPasteboard generalPasteboard].string = u;
+    [self flashMessage:[NSString stringWithFormat:@"已复制：%@", u]];
 }
 
 // 服务自愈：enabled=1 但连续 30 秒不在 running，自动拉起；5 分钟最多 2 次，连败 3 次停手
@@ -758,20 +759,27 @@ static NSRegularExpression *MPTimeRegex(void) {
     PSSpecifier *sp = [self specifierAtIndexPath:ip];
     NSString *ident = [sp propertyForKey:@"id"];
     if ([ident isEqualToString:@"restartRow"]) {
-        UIButton *b = [cell.contentView viewWithTag:9001];
+        UIButton *b = (UIButton *)[cell.contentView viewWithTag:9001];
         if (!b) {
             b = [UIButton buttonWithType:UIButtonTypeSystem];
             [b setTitle:@"重启" forState:UIControlStateNormal];
-            b.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+            b.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
             b.tag = 9001;
-            b.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
+            b.translatesAutoresizingMaskIntoConstraints = NO;
+            b.backgroundColor = [UIColor secondarySystemFillColor];
+            b.layer.cornerRadius = 14.0;
             [b addTarget:self action:@selector(restartService:) forControlEvents:UIControlEventTouchUpInside];
             [cell.contentView addSubview:b];
+            // 右边缘与「启动」开关对齐：contentView 右侧留 16pt
+            [NSLayoutConstraint activateConstraints:@[
+                [b.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-16.0],
+                [b.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+                [b.widthAnchor constraintEqualToConstant:64.0],
+                [b.heightAnchor constraintEqualToConstant:28.0],
+            ]];
         }
-        CGFloat W = 64, H = 30;
-        b.frame = CGRectMake(cell.contentView.bounds.size.width - W - 16,
-                             (cell.contentView.bounds.size.height - H) / 2, W, H);
         b.enabled = ![self isRestarting];
+        b.alpha = b.enabled ? 1.0 : 0.45;
     }
     if ([ident isEqualToString:@"usageRow"] || [ident isEqualToString:@"providerRow"]) {
         cell.userInteractionEnabled = YES;

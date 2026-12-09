@@ -365,6 +365,7 @@ static NSRegularExpression *MPTimeRegex(void) {
 - (void)restoreBackup:(PSSpecifier *)spec;
 - (void)exportBackup:(PSSpecifier *)spec;
 - (void)writeFlag:(NSString *)v;
+- (NSArray<NSString *> *)backupCritical;
 - (NSArray<NSString *> *)backupBlacklist;
 - (NSArray<NSString *> *)backupPaths;
 - (void)trimBackups;
@@ -694,10 +695,16 @@ static NSRegularExpression *MPTimeRegex(void) {
 
 #pragma mark 备份
 
+- (NSArray<NSString *> *)backupCritical {
+    return @[@"providers.json", @"plugin-auth.json", @"logins.json", @"plugins.json",
+             @"plugins.yml", @"settings.json", @"gateway.json", @"cli-identity.json",
+             @"install-id", @"trae-session-salt"];
+}
+
 - (NSArray<NSString *> *)backupBlacklist {
     // 体积大、纯缓存、可再生的不进备份
     return @[@"icons", @"routing", @"plugin-providers.json", @"plugin-icons.json",
-             @"usage.jsonl", @"auto-backups"];
+             @"usage.jsonl", @"auto-backups", @"served.json"];
 }
 
 - (void)backupNow:(PSSpecifier *)__unused spec {
@@ -735,8 +742,20 @@ static NSRegularExpression *MPTimeRegex(void) {
         return;
     }
     [self trimBackups];
-    [self flashMessage:[NSString stringWithFormat:@"已备份 %lu 个文件",
-                        (unsigned long)files.count]];
+
+    // 自检：关键文件缺失必须告知，不能静默生成残缺备份
+    NSMutableArray *missing = [NSMutableArray array];
+    for (NSString *k in [self backupCritical]) {
+        if (!files[k]) [missing addObject:k];
+    }
+    if (missing.count) {
+        [self flashMessage:[NSString stringWithFormat:@"已备份 %lu 个文件，但缺 %lu 个关键项：%@",
+                            (unsigned long)files.count, (unsigned long)missing.count,
+                            [missing componentsJoinedByString:@", "]]];
+    } else {
+        [self flashMessage:[NSString stringWithFormat:@"已备份 %lu 个文件（关键项齐全）",
+                            (unsigned long)files.count]];
+    }
     PSSpecifier *bs = [self specifierWithID:@"backupCountRow"];
     if (bs) [self reloadSpecifier:bs];
 }
@@ -801,6 +820,10 @@ static NSRegularExpression *MPTimeRegex(void) {
     NSDictionary *files = [o isKindOfClass:[NSDictionary class]] ? o[@"files"] : nil;
     if (![files isKindOfClass:[NSDictionary class]] || files.count == 0) {
         [self flashMessage:@"备份文件无效"];
+        return;
+    }
+    if (!files[@"providers.json"] && !files[@"plugins.json"]) {
+        [self flashMessage:@"这份备份缺少 providers/plugins，恢复会把配置清空，已拒绝"];
         return;
     }
     self.pendingPhase = @"恢复中···";

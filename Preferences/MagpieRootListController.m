@@ -499,6 +499,9 @@ static NSRegularExpression *MPTimeRegex(void) {
 @property (nonatomic, assign) NSTimeInterval lastHealAt;
 @property (nonatomic, assign) NSUInteger statsTick;
 @property (nonatomic, assign) NSInteger refreshRetry;
+@property (nonatomic, strong) NSMutableArray<NSString *> *restoreBakDirs;
+@property (nonatomic, assign) BOOL restoreRollbackPending;
+@property (nonatomic, assign) NSTimeInterval restoreDeadline;
 @end
 
 @interface MagpieRootListController ()
@@ -514,6 +517,7 @@ static NSRegularExpression *MPTimeRegex(void) {
 - (void)showProviderDetail;
 - (void)autoHealTick;
 - (void)statsHitTapped:(UIButton *)sender;
+- (void)presentSheet:(UIViewController *)vc rows:(NSInteger)rows;
 - (void)backupNow:(PSSpecifier *)spec;
 - (void)restoreBackup:(PSSpecifier *)spec;
 - (void)exportBackup:(PSSpecifier *)spec;
@@ -527,6 +531,9 @@ static NSRegularExpression *MPTimeRegex(void) {
 - (void)performRestore:(NSString *)path;
 - (void)waitStoppedThenRestore:(NSDictionary *)files tries:(int)n;
 - (void)applyBackupFiles:(NSDictionary *)files;
+- (NSString *)destPathForKey:(NSString *)key;
+- (void)finishRestoreSuccess;
+- (void)rollbackRestore;
 @end
 
 @implementation MagpieRootListController
@@ -894,6 +901,28 @@ static NSRegularExpression *MPTimeRegex(void) {
     return @[@"served.json"];                            // full
 }
 
+- (void)presentSheet:(UIViewController *)vc rows:(NSInteger)rows {
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+    if (@available(iOS 15.0, *)) {
+        UISheetPresentationController *sh = nav.sheetPresentationController;
+        if (@available(iOS 16.0, *)) {
+            UISheetPresentationControllerDetent *d =
+                [UISheetPresentationControllerDetent customDetentWithIdentifier:@"content"
+                    resolver:^CGFloat(id<UISheetPresentationControllerDetentResolutionContext> ctx) {
+                        CGFloat h = 44.0 + 56.0 * (CGFloat)rows + 34.0;
+                        return MIN(h, ctx.maximumDetentValue);
+                    }];
+            sh.detents = @[d];
+        } else {
+            sh.detents = @[UISheetPresentationControllerDetent.mediumDetent,
+                           UISheetPresentationControllerDetent.largeDetent];
+        }
+        sh.prefersGrabberVisible = YES;
+        sh.preferredCornerRadius = 16.0;
+    }
+    [self presentViewController:nav animated:YES completion:nil];
+}
+
 - (void)backupNow:(PSSpecifier *)__unused spec {
     MPBackupTypeViewController *vc = [[MPBackupTypeViewController alloc] init];
     __weak typeof(self) wself = self;
@@ -903,8 +932,7 @@ static NSRegularExpression *MPTimeRegex(void) {
         (void)svc;
         [wself performBackupWithScope:scope];
     };
-    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
-    [self presentViewController:nav animated:YES completion:nil];
+    [wself presentSheet:vc rows:3];
 }
 
 - (void)addFileAtPath:(NSString *)full key:(NSString *)key to:(NSMutableDictionary *)files {
@@ -1040,23 +1068,22 @@ static NSRegularExpression *MPTimeRegex(void) {
         __strong typeof(wvc) svc = wvc;
         if (!svc) return;
 
-        // 本版恢复只支持「主要」档，避免插件目录覆盖风险
         NSData *jd = [NSData dataWithContentsOfFile:path];
         id jo = jd ? [NSJSONSerialization JSONObjectWithData:jd options:0 error:NULL] : nil;
-        NSString *scope = [jo isKindOfClass:[NSDictionary class]] ? jo[@"scope"] : nil;
-        if (scope && ![scope isEqualToString:@"main"]) {
-            UIAlertController *warn = [UIAlertController
-                alertControllerWithTitle:@"暂不支持恢复该档"
-                                 message:@"本版只能恢复「主要」档。含插件/全量档请先在电脑上核对后再处理。"
-                          preferredStyle:UIAlertControllerStyleAlert];
-            [warn addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault handler:nil]];
-            [wself presentViewController:warn animated:YES completion:nil];
-            return;
+        NSString *scope = [jo isKindOfClass:[NSDictionary class]] ? jo[@"scope"] : @"main";
+
+        NSString *msg;
+        if ([scope isEqualToString:@"plugins"]) {
+            msg = @"会替换供应商、登录凭据，并整体替换插件代码（plugins-src、node_modules）。恢复后插件宿主会重启，启动失败将自动回滚。";
+        } else if ([scope isEqualToString:@"full"]) {
+            msg = @"会替换供应商、登录凭据、插件代码、图标、路由历史和用量日志。用量日志会被整份覆盖，建议先导出。启动失败将自动回滚插件目录。";
+        } else {
+            msg = @"会覆盖当前供应商/登录凭据/插件配置，恢复过程自动停服再启动。";
         }
 
         UIAlertController *ac = [UIAlertController
             alertControllerWithTitle:@"确认恢复？"
-                             message:@"会覆盖当前供应商/登录/插件配置，恢复过程自动停服再启动"
+                             message:msg
                       preferredStyle:UIAlertControllerStyleAlert];
         [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
         [ac addAction:[UIAlertAction actionWithTitle:@"恢复" style:UIAlertActionStyleDestructive
@@ -1067,8 +1094,7 @@ static NSRegularExpression *MPTimeRegex(void) {
         }]];
         [svc presentViewController:ac animated:YES completion:nil];
     };
-    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
-    [self presentViewController:nav animated:YES completion:nil];
+    [self presentSheet:vc rows:(NSInteger)[MPBackupListViewController scanBackups].count];
 }
 
 - (void)exportBackup:(PSSpecifier *)__unused spec {
@@ -1088,8 +1114,7 @@ static NSRegularExpression *MPTimeRegex(void) {
                                                                   svc.view.bounds.size.height / 2, 1, 1);
         [svc presentViewController:av animated:YES completion:nil];
     };
-    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
-    [self presentViewController:nav animated:YES completion:nil];
+    [self presentSheet:vc rows:(NSInteger)[MPBackupListViewController scanBackups].count];
 }
 
 - (void)performRestore:(NSString *)path {
@@ -1100,7 +1125,9 @@ static NSRegularExpression *MPTimeRegex(void) {
         [self flashMessage:@"备份文件无效"];
         return;
     }
-    if (!files[@"providers.json"] && !files[@"plugins.json"]) {
+    BOOL hasProviders = files[@"providers.json"] || files[@".config/magpie/providers.json"];
+    BOOL hasPlugins   = files[@"plugins.json"]   || files[@".config/magpie/plugins.json"];
+    if (!hasProviders && !hasPlugins) {
         [self flashMessage:@"这份备份缺少 providers/plugins，恢复会把配置清空，已拒绝"];
         return;
     }
@@ -1124,28 +1151,94 @@ static NSRegularExpression *MPTimeRegex(void) {
     });
 }
 
+- (NSString *)destPathForKey:(NSString *)key {
+    if ([key hasPrefix:@".config/magpie/"])
+        return [CONF_DIR stringByAppendingPathComponent:[key substringFromIndex:15]];
+    if ([key hasPrefix:@"plugins-src/"] || [key hasPrefix:@"node_modules/"])
+        return [MAGPIE_ROOT stringByAppendingPathComponent:key];
+    return [CONF_DIR stringByAppendingPathComponent:key];      // 旧档裸文件名
+}
+
+- (void)finishRestoreSuccess {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *dir in self.restoreBakDirs) {
+        NSString *bak = [[MAGPIE_ROOT stringByAppendingPathComponent:dir]
+                         stringByAppendingString:@".restore-bak"];
+        [fm removeItemAtPath:bak error:NULL];
+    }
+    self.restoreBakDirs = nil;
+    self.restoreRollbackPending = NO;
+    [self flashMessage:@"插件代码已替换，旧版本已清理"];
+}
+
+- (void)rollbackRestore {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *dir in self.restoreBakDirs) {
+        NSString *full = [MAGPIE_ROOT stringByAppendingPathComponent:dir];
+        NSString *bak  = [full stringByAppendingString:@".restore-bak"];
+        [fm removeItemAtPath:full error:NULL];
+        [fm moveItemAtPath:bak toPath:full error:NULL];
+    }
+    self.restoreBakDirs = nil;
+    self.restoreRollbackPending = NO;
+    [self writeFlag:@"0"];
+    [self flashMessage:@"恢复后启动失败，插件目录已回滚，服务保持停止"];
+}
+
 - (void)applyBackupFiles:(NSDictionary *)files {
     NSFileManager *fm = [NSFileManager defaultManager];
-    NSUInteger ok = 0;
+
+    // 含插件/全量档：先把旧目录改名留底，失败可回滚
+    BOOL hasPlugin = NO;
+    for (NSString *k in files) {
+        if ([k hasPrefix:@"plugins-src/"] || [k hasPrefix:@"node_modules/"]) { hasPlugin = YES; break; }
+    }
+    if (hasPlugin) {
+        self.restoreBakDirs = [NSMutableArray array];
+        for (NSString *dir in @[@"node_modules", @"plugins-src"]) {
+            NSString *full = [MAGPIE_ROOT stringByAppendingPathComponent:dir];
+            NSString *bak  = [full stringByAppendingString:@".restore-bak"];
+            [fm removeItemAtPath:bak error:NULL];
+            if ([fm fileExistsAtPath:full]) {
+                if ([fm moveItemAtPath:full toPath:bak error:NULL])
+                    [self.restoreBakDirs addObject:dir];
+            }
+        }
+    }
+
+    NSUInteger ok = 0, fail = 0;
     for (NSString *n in files) {
         NSString *b64 = files[n];
         if (![b64 isKindOfClass:[NSString class]]) continue;
         NSData *d = [[NSData alloc] initWithBase64EncodedString:b64 options:0];
         if (!d) continue;
-        NSString *full = [CONF_DIR stringByAppendingPathComponent:n];
+        NSString *full = [self destPathForKey:n];
+        NSString *parent = [full stringByDeletingLastPathComponent];
+        [fm createDirectoryAtPath:parent withIntermediateDirectories:YES
+                         attributes:nil error:NULL];
         if ([d writeToFile:full atomically:YES]) {
             [fm setAttributes:@{NSFilePosixPermissions: @0640}
                  ofItemAtPath:full error:NULL];
             ok++;
+        } else {
+            fail++;
         }
     }
-    [self writeFlag:@"1"];                              // 恢复后自动启动
+
+    [self writeFlag:@"1"];
     self.pendingPhase = @"启动中···";
     self.lastServiceLine = nil;
+    self.restoreRollbackPending = hasPlugin;
+    self.restoreDeadline = [[NSDate date] timeIntervalSince1970] + 90.0;
     [self refreshServiceGroup];
     [self startPolling];
-    [self flashMessage:[NSString stringWithFormat:@"已恢复 %lu 个文件，正在启动",
-                        (unsigned long)ok]];
+    if (hasPlugin) {
+        [self flashMessage:[NSString stringWithFormat:@"已恢复 %lu 个文件（%lu 个失败），正在启动插件宿主",
+                            (unsigned long)ok, (unsigned long)fail]];
+    } else {
+        [self flashMessage:[NSString stringWithFormat:@"已恢复 %lu 个文件，正在启动",
+                            (unsigned long)ok]];
+    }
 }
 
 - (void)writeFlag:(NSString *)v {
@@ -1391,6 +1484,19 @@ static NSRegularExpression *MPTimeRegex(void) {
         [timer invalidate];
         self.pollTimer = nil;
         return;
+    }
+
+    // 插件档恢复：等 running 判定成功，超时则回滚
+    if (self.restoreRollbackPending) {
+        if ([ph isEqualToString:@"running"]) {
+            [self finishRestoreSuccess];
+        } else if (now > self.restoreDeadline) {
+            [self rollbackRestore];
+            [timer invalidate];
+            self.pollTimer = nil;
+            self.pendingPhase = nil;
+            return;
+        }
     }
 
     if (settled || now - self.pendingSince > 30) {

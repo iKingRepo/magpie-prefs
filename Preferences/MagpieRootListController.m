@@ -358,7 +358,7 @@ static NSRegularExpression *MPTimeRegex(void) {
 - (void)showUsageDetail;
 - (void)showProviderDetail;
 - (void)autoHealTick;
-- (void)statsRowTapped:(UITapGestureRecognizer *)g;
+- (void)statsHitTapped:(UIButton *)sender;
 @end
 
 @implementation MagpieRootListController
@@ -774,24 +774,30 @@ static NSRegularExpression *MPTimeRegex(void) {
         b.enabled = ![self isRestarting];
     }
     if ([ident isEqualToString:@"usageRow"] || [ident isEqualToString:@"providerRow"]) {
-        while (cell.gestureRecognizers.count) {
-            [cell removeGestureRecognizer:cell.gestureRecognizers.lastObject];
+        cell.userInteractionEnabled = YES;
+        cell.contentView.userInteractionEnabled = YES;
+        UIButton *hit = (UIButton *)[cell.contentView viewWithTag:9002];
+        if (!hit) {
+            hit = [UIButton buttonWithType:UIButtonTypeCustom];
+            hit.tag = 9002;
+            hit.backgroundColor = [UIColor clearColor];
+            [hit addTarget:self action:@selector(statsHitTapped:) forControlEvents:UIControlEventTouchUpInside];
+            [cell.contentView addSubview:hit];
         }
-        [cell addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self
-                                                                          action:@selector(statsRowTapped:)]];
-        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        hit.accessibilityLabel = ident;      // 复用 cell 时同步当前行身份
+        hit.frame = cell.contentView.bounds;
+        hit.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [cell.contentView bringSubviewToFront:hit];
     }
 }
 
-- (void)statsRowTapped:(UITapGestureRecognizer *)g {
-    UITableView *tv = [self findTableView:self.view];
-    CGPoint pt = [g locationInView:tv];
-    NSIndexPath *ip = [tv indexPathForRowAtPoint:pt];
-    PSSpecifier *sp = ip ? [self specifierAtIndexPath:ip] : nil;
-    NSString *ident = [sp propertyForKey:@"id"];
-    if ([ident isEqualToString:@"usageRow"])         [self showUsageDetail];
-    else if ([ident isEqualToString:@"providerRow"])  [self showProviderDetail];
+- (void)statsHitTapped:(UIButton *)sender {
+    NSString *ident = sender.accessibilityLabel;
+    if ([ident isEqualToString:@"usageRow"])        [self showUsageDetail];
+    else if ([ident isEqualToString:@"providerRow"]) [self showProviderDetail];
 }
+
+
 
 // header 即将上屏：这是唯一能保证「一出生就是正确文案」的时机
 - (void)tableView:(UITableView *)__unused tv willDisplayHeaderView:(UIView *)view forSection:(NSInteger)section {

@@ -330,6 +330,137 @@ static NSRegularExpression *MPTimeRegex(void) {
 
 @end
 
+#pragma mark - 统计明细弹窗
+
+static NSString *MPFmtCount(long n) {
+    NSNumberFormatter *f = [[NSNumberFormatter alloc] init];
+    f.numberStyle = NSNumberFormatterDecimalStyle;
+    return [f stringFromNumber:@(n)] ?: [NSString stringWithFormat:@"%ld", n];
+}
+
+static NSString *MPFmtTokens(long v) {
+    if (v >= 1000000) return [NSString stringWithFormat:@"%.1fM", v / 1000000.0];
+    if (v >= 1000)    return [NSString stringWithFormat:@"%.1fK", v / 1000.0];
+    return [NSString stringWithFormat:@"%ld", v];
+}
+
+@interface MPStatCell : UITableViewCell
+@property (nonatomic, strong) UILabel *nameLabel;
+@property (nonatomic, strong) UILabel *metaLabel;
+@property (nonatomic, strong) UILabel *valueLabel;
+@end
+
+@implementation MPStatCell
+
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)rid {
+    self = [super initWithStyle:style reuseIdentifier:rid];
+    if (!self) return nil;
+    self.selectionStyle = UITableViewCellSelectionStyleNone;
+
+    _nameLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _nameLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightMedium];
+    _nameLabel.numberOfLines = 1;
+    _nameLabel.adjustsFontSizeToFitWidth = YES;
+    _nameLabel.minimumScaleFactor = 0.7;
+    _nameLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.contentView addSubview:_nameLabel];
+
+    _metaLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _metaLabel.font = [UIFont systemFontOfSize:12.0];
+    _metaLabel.textColor = [UIColor secondaryLabelColor];
+    _metaLabel.numberOfLines = 1;
+    _metaLabel.adjustsFontSizeToFitWidth = YES;
+    _metaLabel.minimumScaleFactor = 0.75;
+    _metaLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.contentView addSubview:_metaLabel];
+
+    _valueLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _valueLabel.font = [UIFont monospacedDigitSystemFontOfSize:15.0 weight:UIFontWeightRegular];
+    _valueLabel.textColor = [UIColor labelColor];
+    _valueLabel.textAlignment = NSTextAlignmentRight;
+    _valueLabel.numberOfLines = 1;
+    _valueLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [_valueLabel setContentCompressionResistancePriority:UILayoutPriorityRequired
+                                                 forAxis:UILayoutConstraintAxisHorizontal];
+    [self.contentView addSubview:_valueLabel];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [_nameLabel.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:16.0],
+        [_nameLabel.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:10.0],
+        [_metaLabel.leadingAnchor constraintEqualToAnchor:_nameLabel.leadingAnchor],
+        [_metaLabel.topAnchor constraintEqualToAnchor:_nameLabel.bottomAnchor constant:2.0],
+        [_metaLabel.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-10.0],
+        [_valueLabel.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-16.0],
+        [_valueLabel.centerYAnchor constraintEqualToAnchor:self.contentView.centerYAnchor],
+        [_valueLabel.leadingAnchor constraintGreaterThanOrEqualToAnchor:_nameLabel.trailingAnchor
+                                                               constant:12.0],
+    ]];
+    return self;
+}
+
+@end
+
+@interface MPStatsDetailViewController : UITableViewController
+@property (nonatomic, copy) NSString *modeTitle;
+@property (nonatomic, strong) NSArray<NSDictionary *> *sections;
+@end
+
+@implementation MPStatsDetailViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = self.modeTitle ?: @"统计";
+    self.tableView = [[UITableView alloc] initWithFrame:self.view.bounds
+                                                  style:UITableViewStyleInsetGrouped];
+    self.tableView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.tableView.delegate = self;
+    self.tableView.dataSource = self;
+    self.tableView.rowHeight = UITableViewAutomaticDimension;
+    self.tableView.estimatedRowHeight = 56.0;
+    [self.tableView registerClass:[MPStatCell class] forCellReuseIdentifier:@"statCell"];
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
+        initWithBarButtonSystemItem:UIBarButtonSystemItemDone
+                             target:self action:@selector(close)];
+}
+
+- (void)close { [self dismissViewControllerAnimated:YES completion:nil]; }
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)__unused tv { return self.sections.count; }
+
+- (NSString *)tableView:(UITableView *)__unused tv titleForHeaderInSection:(NSInteger)s {
+    return self.sections[s][@"title"];
+}
+
+- (NSInteger)tableView:(UITableView *)__unused tv numberOfRowsInSection:(NSInteger)s {
+    return [self.sections[s][@"rows"] count];
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    MPStatCell *c = [tv dequeueReusableCellWithIdentifier:@"statCell" forIndexPath:ip];
+    NSDictionary *r = self.sections[ip.section][@"rows"][ip.row];
+    c.nameLabel.text = r[@"name"] ?: @"";
+    c.valueLabel.text = r[@"value"] ?: @"";
+    NSString *meta = r[@"meta"] ?: @"";
+    if (meta.length) {
+        NSMutableAttributedString *as = [[NSMutableAttributedString alloc] initWithString:meta];
+        [as addAttribute:NSFontAttributeName value:[UIFont systemFontOfSize:12.0]
+                    range:NSMakeRange(0, meta.length)];
+        [as addAttribute:NSForegroundColorAttributeName value:[UIColor secondaryLabelColor]
+                    range:NSMakeRange(0, meta.length)];
+        NSRange er = [meta rangeOfString:@"失败"];
+        if (er.location != NSNotFound) {
+            [as addAttribute:NSForegroundColorAttributeName value:[UIColor systemRedColor]
+                        range:NSMakeRange(er.location, meta.length - er.location)];
+        }
+        c.metaLabel.attributedText = as;
+    } else {
+        c.metaLabel.text = @"";
+    }
+    return c;
+}
+
+@end
+
 #pragma mark - 备份类型选择
 
 @interface MPBackupTypeViewController : UITableViewController
@@ -558,6 +689,7 @@ static NSRegularExpression *MPTimeRegex(void) {
 - (void)copyGateway:(PSSpecifier *)spec;
 - (void)showUsageDetail;
 - (void)showProviderDetail;
+- (void)showTotalDetail;
 - (void)autoHealTick;
 - (void)statsHitTapped:(UIButton *)sender;
 - (void)presentSheet:(UIViewController *)vc rows:(NSInteger)rows;
@@ -1116,8 +1248,11 @@ static NSRegularExpression *MPTimeRegex(void) {
 - (NSDictionary *)computeTotalStats {
     NSString *raw = [NSString stringWithContentsOfFile:USAGE_FILE
                                                encoding:NSUTF8StringEncoding error:NULL];
-    if (!raw.length) return @{@"req": @0, @"in": @0, @"out": @0, @"err": @0};
-    long req = 0, inT = 0, outT = 0, err = 0;
+    if (!raw.length) return @{@"req": @0, @"in": @0, @"out": @0, @"err": @0,
+                              @"cache": @0, @"models": @{}, @"providers": @{}};
+    long req = 0, inT = 0, outT = 0, err = 0, cacheRead = 0;
+    NSMutableDictionary *perModel = [NSMutableDictionary dictionary];
+    NSMutableDictionary *perProvider = [NSMutableDictionary dictionary];
     NSArray<NSString *> *lines = [raw componentsSeparatedByString:@"\n"];
     for (NSString *ln in lines) {
         if (ln.length < 10) continue;
@@ -1126,12 +1261,32 @@ static NSRegularExpression *MPTimeRegex(void) {
         if (![o isKindOfClass:[NSDictionary class]]) continue;
         if (![o[@"t"] isKindOfClass:[NSString class]]) continue;
         req++;
-        inT  += [o[@"in"] longValue];
-        outT += [o[@"out"] longValue];
+        long i0 = [o[@"in"] longValue], o0 = [o[@"out"] longValue];
+        inT  += i0;
+        outT += o0;
+        cacheRead += [o[@"cache_read"] longValue];
         long sc = [o[@"status"] longValue];
-        if (sc != 0 && sc != 200) err++;
+        BOOL bad = (sc != 0 && sc != 200);
+        if (bad) err++;
+
+        NSString *md = o[@"model"] ?: @"?";
+        NSMutableDictionary *m = perModel[md];
+        if (!m) { m = [NSMutableDictionary dictionary]; perModel[md] = m; }
+        m[@"req"] = @([m[@"req"] longValue] + 1);
+        m[@"in"]  = @([m[@"in"]  longValue] + i0);
+        m[@"out"] = @([m[@"out"] longValue] + o0);
+        if (bad) m[@"err"] = @([m[@"err"] longValue] + 1);
+
+        NSString *pv = o[@"provider"] ?: @"?";
+        NSMutableDictionary *pp = perProvider[pv];
+        if (!pp) { pp = [NSMutableDictionary dictionary]; perProvider[pv] = pp; }
+        pp[@"req"] = @([pp[@"req"] longValue] + 1);
+        pp[@"in"]  = @([pp[@"in"]  longValue] + i0);
+        pp[@"out"] = @([pp[@"out"] longValue] + o0);
+        if (bad) pp[@"err"] = @([pp[@"err"] longValue] + 1);
     }
-    return @{@"req": @(req), @"in": @(inT), @"out": @(outT), @"err": @(err)};
+    return @{@"req": @(req), @"in": @(inT), @"out": @(outT), @"err": @(err),
+             @"cache": @(cacheRead), @"models": perModel, @"providers": perProvider};
 }
 
 - (NSString *)pluginVersionText:(PSSpecifier *)__unused spec {
@@ -1354,40 +1509,69 @@ static NSRegularExpression *MPTimeRegex(void) {
 
 - (void)showUsageDetail {
     NSDictionary *st = [self usageStats];
-    NSDictionary *models = st[@"models"];
+    NSDictionary *models = st[@"models"] ?: @{};
     NSMutableArray *rows = [NSMutableArray array];
-    for (NSString *k in models) {
+
+    // 汇总行
+    long req = [st[@"req"] longValue], err = [st[@"err"] longValue];
+    NSString *reqText = err > 0
+        ? [NSString stringWithFormat:@"%ld 次 · 失败 %ld 次", req, err]
+        : [NSString stringWithFormat:@"%ld 次 · 全部成功", req];
+    [rows addObject:@{@"name": @"今日汇总",
+                      @"meta": @"请求总数与失败次数",
+                      @"value": reqText}];
+    [rows addObject:@{@"name": @"输入 / 输出",
+                      @"meta": @"今日 token 用量",
+                      @"value": [NSString stringWithFormat:@"↓%@ ↑%@",
+                                 MPFmtTokens([st[@"in"] longValue]),
+                                 MPFmtTokens([st[@"out"] longValue])]}];
+
+    NSArray *keys = [models.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+        return [models[b][@"req"] compare:models[a][@"req"]];
+    }];
+    NSMutableArray *mrows = [NSMutableArray array];
+    for (NSString *k in keys) {
         NSDictionary *m = models[k];
-        BOOL bad = [m[@"err"] longValue] > 0;
-        [rows addObject:[NSString stringWithFormat:@"%@\n  %ld 次 · ↓%@ ↑%@%@",
-                         k, [m[@"req"] longValue], [self humanTokens:[m[@"in"] longValue]],
-                         [self humanTokens:[m[@"out"] longValue]],
-                         bad ? @" · 有失败" : @""]];
+        long e = [m[@"err"] longValue];
+        NSString *meta = [NSString stringWithFormat:@"%ld 次%@", [m[@"req"] longValue],
+                          e ? [NSString stringWithFormat:@" · 失败 %ld", e] : @""];
+        [mrows addObject:@{@"name": k, @"meta": meta,
+                           @"value": [NSString stringWithFormat:@"↓%@ ↑%@",
+                                      MPFmtTokens([m[@"in"] longValue]),
+                                      MPFmtTokens([m[@"out"] longValue])]}];
     }
-    NSString *body = rows.count ? [rows componentsJoinedByString:@"\n\n"] : @"今日暂无请求";
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"今日用量（按模型）"
-                                                               message:body
-                                                        preferredStyle:UIAlertControllerStyleAlert];
-    [ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-    [self presentViewController:ac animated:YES completion:nil];
+    if (mrows.count == 0) mrows = [@[@{@"name": @"今日暂无请求", @"meta": @"", @"value": @""}] mutableCopy];
+
+    MPStatsDetailViewController *vc = [[MPStatsDetailViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
+    vc.modeTitle = @"今日用量";
+    vc.sections = @[@{@"title": @"概览", @"rows": rows},
+                    @{@"title": @"按模型", @"rows": mrows}];
+    [self presentSheet:vc rows:(NSInteger)(rows.count + mrows.count + 2)];
 }
 
 - (void)showProviderDetail {
     NSDictionary *st = [self usageStats];
-    NSDictionary *prov = st[@"providers"];
+    NSDictionary *prov = st[@"providers"] ?: @{};
+    NSArray *keys = [prov.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+        return [prov[b][@"req"] compare:prov[a][@"req"]];
+    }];
     NSMutableArray *rows = [NSMutableArray array];
-    for (NSString *k in prov) {
+    for (NSString *k in keys) {
         NSDictionary *p = prov[k];
         long e = [p[@"err"] longValue];
-        [rows addObject:[NSString stringWithFormat:@"%@\n  %ld 次%@", k, [p[@"req"] longValue],
-                         e ? [NSString stringWithFormat:@" · 失败 %ld", e] : @" · 正常"]];
+        NSString *meta = [NSString stringWithFormat:@"%ld 次%@", [p[@"req"] longValue],
+                          e ? [NSString stringWithFormat:@" · 失败 %ld", e] : @" · 全部成功"];
+        [rows addObject:@{@"name": k, @"meta": meta,
+                          @"value": [NSString stringWithFormat:@"↓%@ ↑%@",
+                                     MPFmtTokens([p[@"in"] longValue]),
+                                     MPFmtTokens([p[@"out"] longValue])]}];
     }
-    NSString *body = rows.count ? [rows componentsJoinedByString:@"\n\n"] : @"今日暂无请求";
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"今日供应商"
-                                                               message:body
-                                                        preferredStyle:UIAlertControllerStyleAlert];
-    [ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-    [self presentViewController:ac animated:YES completion:nil];
+    if (rows.count == 0) rows = [@[@{@"name": @"今日暂无请求", @"meta": @"", @"value": @""}] mutableCopy];
+
+    MPStatsDetailViewController *vc = [[MPStatsDetailViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
+    vc.modeTitle = [NSString stringWithFormat:@"今日供应商（%lu）", (unsigned long)keys.count];
+    vc.sections = @[@{@"title": @"按请求数排序", @"rows": rows}];
+    [self presentSheet:vc rows:(NSInteger)(rows.count + 1)];
 }
 
 #pragma mark 备份
@@ -1911,12 +2095,89 @@ static NSRegularExpression *MPTimeRegex(void) {
     }
 }
 
+- (void)showTotalDetail {
+    NSDictionary *c = self.totalCache;
+    if (!c || !c[@"models"] || !c[@"providers"]) {
+        self.totalAt = 0;                 // 强制下次重算（旧格式缓存无分组字段）
+        [self applyStatsColors];
+        UIAlertController *ac = [UIAlertController
+            alertControllerWithTitle:@"累计统计"
+                             message:@"正在统计全量记录，稍后再点一次"
+                      preferredStyle:UIAlertControllerStyleAlert];
+        [ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:ac animated:YES completion:nil];
+        return;
+    }
+
+    long req = [c[@"req"] longValue], err = [c[@"err"] longValue];
+    long inT = [c[@"in"] longValue], outT = [c[@"out"] longValue];
+    long cacheRead = [c[@"cache"] longValue];
+
+    NSMutableArray *ov = [NSMutableArray array];
+    [ov addObject:@{@"name": @"总请求", @"meta": @"全部历史记录",
+                    @"value": [NSString stringWithFormat:@"%@ 次", MPFmtCount(req)]}];
+    [ov addObject:@{@"name": @"成功 / 失败",
+                    @"meta": err ? @"存在失败请求" : @"全部成功",
+                    @"value": err ? [NSString stringWithFormat:@"%@ / %@ 次",
+                                     MPFmtCount(req - err), MPFmtCount(err)]
+                                  : [NSString stringWithFormat:@"%@ / 0 次", MPFmtCount(req)]}];
+    [ov addObject:@{@"name": @"输入 token", @"meta": @"累计输入用量",
+                    @"value": MPFmtTokens(inT)}];
+    [ov addObject:@{@"name": @"输出 token", @"meta": @"累计输出用量",
+                    @"value": MPFmtTokens(outT)}];
+    [ov addObject:@{@"name": @"缓存命中", @"meta": @"cache_read 累计",
+                    @"value": MPFmtTokens(cacheRead)}];
+
+    NSDictionary *models = c[@"models"];
+    NSArray *mk = [models.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+        return [models[b][@"req"] compare:models[a][@"req"]];
+    }];
+    NSMutableArray *mrows = [NSMutableArray array];
+    for (NSString *k in mk) {
+        NSDictionary *m = models[k];
+        long e = [m[@"err"] longValue];
+        NSString *meta = [NSString stringWithFormat:@"%@ 次%@", MPFmtCount([m[@"req"] longValue]),
+                          e ? [NSString stringWithFormat:@" · 失败 %ld", e] : @""];
+        [mrows addObject:@{@"name": k, @"meta": meta,
+                           @"value": [NSString stringWithFormat:@"↓%@ ↑%@",
+                                      MPFmtTokens([m[@"in"] longValue]),
+                                      MPFmtTokens([m[@"out"] longValue])]}];
+    }
+    if (mrows.count == 0) mrows = [@[@{@"name": @"暂无记录", @"meta": @"", @"value": @""}] mutableCopy];
+
+    NSDictionary *prov = c[@"providers"];
+    NSArray *pk = [prov.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+        return [prov[b][@"req"] compare:prov[a][@"req"]];
+    }];
+    NSMutableArray *prows = [NSMutableArray array];
+    for (NSString *k in pk) {
+        NSDictionary *pv = prov[k];
+        long e = [pv[@"err"] longValue];
+        NSString *meta = [NSString stringWithFormat:@"%@ 次%@", MPFmtCount([pv[@"req"] longValue]),
+                          e ? [NSString stringWithFormat:@" · 失败 %ld", e] : @" · 全部成功"];
+        [prows addObject:@{@"name": k, @"meta": meta,
+                           @"value": [NSString stringWithFormat:@"↓%@ ↑%@",
+                                      MPFmtTokens([pv[@"in"] longValue]),
+                                      MPFmtTokens([pv[@"out"] longValue])]}];
+    }
+    if (prows.count == 0) prows = [@[@{@"name": @"暂无记录", @"meta": @"", @"value": @""}] mutableCopy];
+
+    MPStatsDetailViewController *vc = [[MPStatsDetailViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
+    vc.modeTitle = @"累计统计";
+    vc.sections = @[@{@"title": @"总览",   @"rows": ov},
+                    @{@"title": [NSString stringWithFormat:@"按模型（%lu）", (unsigned long)mk.count],
+                      @"rows": mrows},
+                    @{@"title": [NSString stringWithFormat:@"按供应商（%lu）", (unsigned long)pk.count],
+                      @"rows": prows}];
+    [self presentSheet:vc rows:(NSInteger)(ov.count + mrows.count + prows.count + 3)];
+}
+
 - (void)statsHitTapped:(UIButton *)sender {
     NSString *ident = sender.accessibilityLabel;
     if ([ident isEqualToString:@"usageRow"] || [ident isEqualToString:@"reqRow"])
         [self showUsageDetail];
     else if ([ident isEqualToString:@"providerRow"]) [self showProviderDetail];
-
+    else if ([ident isEqualToString:@"totalRow"]) [self showTotalDetail];
 }
 
 
@@ -1950,7 +2211,8 @@ static NSRegularExpression *MPTimeRegex(void) {
             NSData *d = [NSData dataWithContentsOfFile:TOTAL_CACHE_FILE];
             if (d) {
                 id o = [NSJSONSerialization JSONObjectWithData:d options:0 error:NULL];
-                if ([o isKindOfClass:[NSDictionary class]]) {
+                // 旧格式缓存没有 models/providers 分组字段，忽略它，触发一次重算
+                if ([o isKindOfClass:[NSDictionary class]] && o[@"models"] && o[@"providers"]) {
                     self.totalCache = o;
                     self.totalAt = [[NSDate date] timeIntervalSince1970];
                 }

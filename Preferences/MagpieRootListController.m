@@ -609,6 +609,8 @@ static NSRegularExpression *MPTimeRegex(void) {
         if ([po isKindOfClass:[NSDictionary class]] && [po[@"providers"] isKindOfClass:[NSArray class]])
             providerCount = [po[@"providers"] count];
     }
+    // 读不到配置（权限被重置等）时，用今日出现过的供应商数量兜底，避免显示 0 个
+    if (providerCount == 0 && perProvider.count > 0) providerCount = perProvider.count;
 
     self.statsCache = @{ @"req": @(req), @"in": @(inTok), @"out": @(outTok), @"err": @(err),
                          @"providers": perProvider, @"models": perModel,
@@ -763,19 +765,19 @@ static NSRegularExpression *MPTimeRegex(void) {
         if (!b) {
             b = [UIButton buttonWithType:UIButtonTypeSystem];
             [b setTitle:@"重启" forState:UIControlStateNormal];
-            b.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+            b.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
             b.tag = 9001;
             b.translatesAutoresizingMaskIntoConstraints = NO;
             b.backgroundColor = [UIColor secondarySystemFillColor];
-            b.layer.cornerRadius = 14.0;
+            b.layer.cornerRadius = 15.5;
             [b addTarget:self action:@selector(restartService:) forControlEvents:UIControlEventTouchUpInside];
             [cell.contentView addSubview:b];
-            // 右边缘与「启动」开关对齐：contentView 右侧留 16pt
+            // 与「启动」开关完全同宽同高（51x31），右边缘对齐同一基线
             [NSLayoutConstraint activateConstraints:@[
-                [b.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-16.0],
+                [b.trailingAnchor constraintEqualToAnchor:cell.trailingAnchor constant:-16.0],
                 [b.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
-                [b.widthAnchor constraintEqualToConstant:64.0],
-                [b.heightAnchor constraintEqualToConstant:28.0],
+                [b.widthAnchor constraintEqualToConstant:51.0],
+                [b.heightAnchor constraintEqualToConstant:31.0],
             ]];
         }
         b.enabled = ![self isRestarting];

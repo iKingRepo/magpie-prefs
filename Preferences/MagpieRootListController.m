@@ -508,6 +508,9 @@ static NSRegularExpression *MPTimeRegex(void) {
 @property (nonatomic, copy) NSString *latestVersion;
 @property (nonatomic, assign) NSTimeInterval updateCheckedAt;
 @property (nonatomic, assign) BOOL updateChecking;
+@property (nonatomic, assign) BOOL updateNoNewFlash;
+@property (nonatomic, assign) BOOL updateFailedFlash;
+@property (nonatomic, copy) NSString *pluginVersionCache;
 @end
 
 @interface MagpieRootListController ()
@@ -519,6 +522,10 @@ static NSRegularExpression *MPTimeRegex(void) {
 - (id)totalText:(PSSpecifier *)spec;
 - (id)versionText:(PSSpecifier *)spec;
 - (NSString *)localVersion;
+- (NSString *)pluginVersionText:(PSSpecifier *)spec;
+- (void)refreshVersionRow;
+- (void)showUpdateHint;
+- (void)checkUpdateTapped:(UIButton *)b;
 - (void)checkUpdate:(PSSpecifier *)spec;
 - (NSString *)humanCount:(long)n;
 - (NSDictionary *)computeTotalStats;
@@ -877,6 +884,52 @@ static NSRegularExpression *MPTimeRegex(void) {
     return @{@"req": @(req), @"in": @(inT), @"out": @(outT), @"err": @(err)};
 }
 
+- (NSString *)pluginVersionText:(PSSpecifier *)__unused spec {
+    // 这是 MagpiePrefs 设置插件自身的版本，不是 Node 插件
+    NSBundle *b = [NSBundle bundleForClass:[self class]];
+    NSString *v = [b objectForKey:@"CFBundleShortVersionString"];
+    if (![v isKindOfClass:[NSString class]] || !v.length)
+        v = [b objectForKey:@"CFBundleVersion"] ?: @"1.0";
+    return v;
+}
+
+- (void)refreshVersionRow {
+    PSSpecifier *v = [self specifierWithID:@"magpieVerRow"];
+    if (v) [self reloadSpecifier:v];
+}
+
+- (void)showUpdateHint {
+    NSString *local = [self localVersion];
+    NSString *body = [NSString stringWithFormat:
+        @"当前 %@，上游最新 %@。\n\n上游只发 macOS 版，iOS 需要重新移植（改 LC_BUILD_VERSION 平台号 + dylib 路径），不能直接替换。",
+        local, self.latestVersion ?: @"未知"];
+    if (self.presentedViewController != nil) {
+        [self flashMessage:[NSString stringWithFormat:@"发现新版本 %@", self.latestVersion]];
+        return;
+    }
+    UIAlertController *ac = [UIAlertController
+        alertControllerWithTitle:[NSString stringWithFormat:@"发现新版本 %@", self.latestVersion ?: @""]
+                         message:body
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"查看更新说明" style:UIAlertActionStyleDefault
+                                        handler:^(UIAlertAction *__unused a) {
+        NSURL *ru = [NSURL URLWithString:@"https://github.com/yetone/magpie/releases"];
+        [[UIApplication sharedApplication] openURL:ru options:@{} completionHandler:nil];
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)checkUpdateTapped:(UIButton *)__unused b {
+    if (self.updateChecking) return;
+    NSString *local = [self localVersion];
+    if (self.latestVersion.length && ![self.latestVersion isEqualToString:local]) {
+        [self showUpdateHint];
+        return;
+    }
+    [self checkUpdate:nil];
+}
+
 - (NSString *)localVersion {
     NSString *v = [self statusDict][@"version"];      // "magpie 0.1.5868"
     if (!v.length) return @"unknown";
@@ -886,10 +939,9 @@ static NSRegularExpression *MPTimeRegex(void) {
 
 - (id)versionText:(PSSpecifier *)__unused spec {
     NSString *local = [self localVersion];
-    if (self.latestVersion.length) {
-        if ([self.latestVersion isEqualToString:local])
-            return [NSString stringWithFormat:@"%@ · 已是最新", local];
-        return [NSString stringWithFormat:@"%@ · 新版本 %@", local, self.latestVersion];
+    if (self.latestVersion.length &&
+        ![self.latestVersion isEqualToString:local]) {
+        return [NSString stringWithFormat:@"%@ → %@", local, self.latestVersion];
     }
     return local;
 }
@@ -897,7 +949,9 @@ static NSRegularExpression *MPTimeRegex(void) {
 - (void)checkUpdate:(PSSpecifier *)__unused spec {
     if (self.updateChecking) return;
     self.updateChecking = YES;
-    [self flashMessage:@"正在检查更新···"];
+    self.updateNoNewFlash = NO;
+    self.updateFailedFlash = NO;
+    [self refreshVersionRow];
 
     NSURL *u = [NSURL URLWithString:@"https://api.github.com/repos/yetone/magpie/releases/latest"];
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:u];
@@ -917,18 +971,30 @@ static NSRegularExpression *MPTimeRegex(void) {
         dispatch_async(dispatch_get_main_queue(), ^{
             wself.updateChecking = NO;
             if (![tag isKindOfClass:[NSString class]] || !tag.length) {
-                [wself flashMessage:@"检查失败，网络不通"];
+                wself.updateFailedFlash = YES;
+                [wself refreshVersionRow];
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{
+                    wself.updateFailedFlash = NO;
+                    [wself refreshVersionRow];
+                });
                 return;
             }
             NSString *clean = [tag hasPrefix:@"v"] ? [tag substringFromIndex:1] : tag;
             wself.latestVersion = clean;
             wself.updateCheckedAt = [[NSDate date] timeIntervalSince1970];
-            PSSpecifier *v = [wself specifierWithID:@"versionRow"];
+            PSSpecifier *v = [wself specifierWithID:@"magpieVerRow"];
             if (v) [wself reloadSpecifier:v];
 
             NSString *local = [wself localVersion];
             if ([clean isEqualToString:local]) {
-                [wself flashMessage:@"已是最新版本"];
+                wself.updateNoNewFlash = YES;
+                [wself refreshVersionRow];
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{
+                    wself.updateNoNewFlash = NO;
+                    [wself refreshVersionRow];
+                });
                 return;
             }
             NSString *body = [NSString stringWithFormat:
@@ -1513,6 +1579,42 @@ static NSRegularExpression *MPTimeRegex(void) {
         b.enabled = ![self isRestarting];
         b.alpha = b.enabled ? 1.0 : 0.45;
     }
+    if ([ident isEqualToString:@"magpieVerRow"]) {
+        UIButton *b = (UIButton *)cell.accessoryView;
+        if (![b isKindOfClass:[UIButton class]]) {
+            b = [UIButton buttonWithType:UIButtonTypeCustom];
+            b.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
+            b.contentEdgeInsets = UIEdgeInsetsMake(4.0, 11.0, 4.0, 11.0);
+            b.layer.cornerRadius = 13.0;
+            b.layer.masksToBounds = YES;
+            b.backgroundColor = [UIColor secondarySystemFillColor];
+            [b addTarget:self action:@selector(checkUpdateTapped:)
+         forControlEvents:UIControlEventTouchUpInside];
+            cell.accessoryView = b;
+        }
+        NSString *title; UIColor *tint; BOOL on = YES;
+        if (self.updateChecking) {
+            title = @"检查中···"; tint = [UIColor secondaryLabelColor]; on = NO;
+        } else if (self.updateFailedFlash) {
+            title = @"检查失败"; tint = [UIColor systemRedColor];
+        } else if (self.updateNoNewFlash) {
+            title = @"无新版本"; tint = [UIColor systemGreenColor];
+        } else if (self.latestVersion.length &&
+                   ![[self localVersion] isEqualToString:self.latestVersion]) {
+            title = @"有新版本"; tint = [UIColor systemOrangeColor];
+        } else {
+            title = @"检查更新"; tint = [UIColor systemBlueColor];
+        }
+        [b setTitle:title forState:UIControlStateNormal];
+        [b setTitleColor:tint forState:UIControlStateNormal];
+        b.enabled = on;
+        b.alpha = on ? 1.0 : 0.45;
+        [b sizeToFit];
+    }
+    if ([ident isEqualToString:@"pluginVerRow"]) {
+        cell.detailTextLabel.font = [UIFont monospacedDigitSystemFontOfSize:15.0
+                                                                     weight:UIFontWeightRegular];
+    }
     if ([ident isEqualToString:@"reqRow"] || [ident isEqualToString:@"usageRow"]
         || [ident isEqualToString:@"totalRow"] || [ident isEqualToString:@"providerRow"]) {
         // 等宽数字：刷新时数值宽度不跳，视觉更稳
@@ -1539,7 +1641,7 @@ static NSRegularExpression *MPTimeRegex(void) {
         }
     }
     if ([ident isEqualToString:@"usageRow"] || [ident isEqualToString:@"providerRow"]
-        || [ident isEqualToString:@"reqRow"] || [ident isEqualToString:@"versionRow"]) {
+        || [ident isEqualToString:@"reqRow"]) {
         cell.userInteractionEnabled = YES;
         cell.contentView.userInteractionEnabled = YES;
         UIButton *hit = (UIButton *)[cell.contentView viewWithTag:9002];
@@ -1562,7 +1664,7 @@ static NSRegularExpression *MPTimeRegex(void) {
     if ([ident isEqualToString:@"usageRow"] || [ident isEqualToString:@"reqRow"])
         [self showUsageDetail];
     else if ([ident isEqualToString:@"providerRow"]) [self showProviderDetail];
-    else if ([ident isEqualToString:@"versionRow"])   [self checkUpdate:nil];
+
 }
 
 

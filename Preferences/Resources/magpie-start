@@ -1,0 +1,124 @@
+R=/var/mobile/Library/Magpie
+
+export HOME="$R"
+export MAGPIE_HOME="$R"
+export XDG_CONFIG_HOME="$R/.config"
+export XDG_CACHE_HOME="$R/.cache"
+export XDG_DATA_HOME="$R/.local/share"
+export MAGPIE_WEB_KEY=magpieios2026key
+# 新日志一律本地时间（历史行由查看器按 UTC 换算）
+export TZ=Asia/Shanghai
+
+# ---- A3: PATH 多候选探测（/var/jb 不可见时仍能工作）----
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+for P in /var/jb/usr/bin /var/jb/bin /var/jb/usr/local/bin; do
+    [ -d "$P" ] && PATH="$PATH:$P"
+done
+export PATH
+
+# ---- A1: bunshim 运行时解析，绝不硬编码设备专属 .jbroot 哈希 ----
+BUNSHIM="$R/bin/bunshim"
+if [ ! -x "$BUNSHIM" ] && command -v jbroot >/dev/null 2>&1; then
+    BUNSHIM=$(jbroot "$R/bin/bunshim" 2>/dev/null || echo "$BUNSHIM")
+fi
+export MAGPIE_BUN="$BUNSHIM"
+
+# ---- python3 探测（proxy.py 用）----
+PY=""
+for C in /var/jb/usr/bin/python3 /usr/bin/python3 /var/jb/usr/local/bin/python3; do
+    [ -x "$C" ] && PY="$C" && break
+done
+[ -z "$PY" ] && PY=python3
+
+mkdir -p "$R/logs" "$R/etc" 2>/dev/null
+
+FLAG="$R/enabled"
+RST="$R/restart"
+STA="$R/status.json"
+MARK="$R/etc/logs_local_since"
+
+[ -f "$FLAG" ] || echo 1 > "$FLAG"
+chmod 666 "$FLAG" 2>/dev/null
+
+# 时区切换分界线：只写一次
+[ -f "$MARK" ] || date +%s > "$MARK"
+chmod 666 "$MARK" 2>/dev/null
+
+# ---- A2: 版本探测改成函数，未知时循环内重试 ----
+ver_probe() {
+    V=$("$R/bin/magpie" --version 2>/dev/null | head -1)
+    [ -z "$V" ] && V="unknown"
+    echo "$V"
+}
+VER=$(ver_probe)
+T_VER=0
+
+MP=""
+PX=""
+PH_PREV=""
+SINCE=0
+while true; do
+    E=$(cat "$FLAG" 2>/dev/null)
+    [ -z "$E" ] && E=1
+
+    if [ "$E" = "1" ]; then
+        if [ -z "$MP" ] || ! kill -0 "$MP" 2>/dev/null; then
+            export MAGPIE_PLUGIN_MARKET="https://gh-proxy.com/https://raw.githubusercontent.com/magpie-community/plugins/main/registry.json"
+            export MAGPIE_PLUGIN_CATALOG="https://gh-proxy.com/https://raw.githubusercontent.com/magpie-community/plugins/dist/tagged.json"
+            export MAGPIE_GITHUB_MIRROR="https://gh-proxy.com"
+
+            "$R/bin/magpie" serve --web=127.0.0.1:3431 >> "$R/logs/daemon.log" 2>&1 &
+            MP=$!
+        fi
+        if [ -z "$PX" ] || ! kill -0 "$PX" 2>/dev/null; then
+            "$PY" "$R/etc/proxy.py" >> "$R/logs/proxy.log" 2>&1 &
+            PX=$!
+        fi
+    else
+        if [ -n "$MP" ] || [ -n "$PX" ]; then
+            [ -n "$MP" ] && kill "$MP" 2>/dev/null
+            [ -n "$PX" ] && kill "$PX" 2>/dev/null
+            killall magpie 2>/dev/null
+            MP=""
+            PX=""
+        fi
+    fi
+
+    # 状态机
+    if [ "$E" = "1" ]; then
+        if [ -n "$MP" ] && kill -0 "$MP" 2>/dev/null; then PH=running; else PH=starting; fi
+    else
+        if [ -z "$MP" ] && [ -z "$PX" ]; then PH=stopped; else PH=stopping; fi
+    fi
+    if [ -f "$RST" ]; then
+        rm -f "$RST"
+        [ -n "$MP" ] && kill "$MP" 2>/dev/null
+        [ -n "$PX" ] && kill "$PX" 2>/dev/null
+        killall magpie 2>/dev/null
+        MP=""
+        PX=""
+        PH=restarting
+    fi
+
+    # 保持配置对设置面板可读：daemon 重写会把权限重置为 600
+    chmod 775 "$R/.config" "$R/.config/magpie" 2>/dev/null
+    for f in "$R/.config/magpie"/*; do [ -f "$f" ] && chmod 640 "$f"; done 2>/dev/null
+
+    # A2: 版本未知时每 30 秒重探一次（装包/更新替换瞬间的兜底）
+    if [ "$VER" = "unknown" ]; then
+        NOW_V=$(date +%s)
+        if [ $((NOW_V - T_VER)) -ge 30 ]; then
+            VER=$(ver_probe)
+            T_VER=$NOW_V
+        fi
+    fi
+
+    NOW=$(date +%s)
+    if [ "$PH" != "$PH_PREV" ]; then SINCE=$NOW; PH_PREV=$PH; fi
+
+    printf '{"phase":"%s","pid":%s,"proxy":%s,"enabled":"%s","ts":%s,"since":%s,"version":"%s"}\n' \
+        "$PH" "${MP:-0}" "${PX:-0}" "$E" "$NOW" "$SINCE" "$VER" > "$STA.tmp" 2>/dev/null \
+        && mv "$STA.tmp" "$STA" 2>/dev/null
+    chmod 666 "$STA" 2>/dev/null
+    sleep 1
+done

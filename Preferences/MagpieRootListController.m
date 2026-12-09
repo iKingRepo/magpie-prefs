@@ -545,7 +545,25 @@ static NSRegularExpression *MPTimeRegex(void) {
 
 - (void)viewWillLayoutSubviews {
     [super viewWillLayoutSubviews];
-    [self refreshServiceGroup];   // 布局前后各补一次，header 刚建好就写正确文案
+    // 布局中 header 可能刚创建、文本还是 plist 里的「服务」。
+    // 排到本轮 runloop 结束再刷一次，那时 header 已就位，且尚未上屏，肉眼看不到中间态。
+    __weak typeof(self) wself = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [wself refreshServiceGroup];
+    });
+}
+
+// header 即将上屏：这是唯一能保证「一出生就是正确文案」的时机
+- (void)tableView:(UITableView *)__unused tv willDisplayHeaderView:(UIView *)view forSection:(NSInteger)section {
+    if (section != 0) return;
+    UILabel *l = [self firstLabelIn:view];
+    if (!l) return;
+    NSString *line = [self serviceLine];
+    if (![l.text isEqualToString:line]) l.text = line;
+    l.numberOfLines = 1;
+    l.lineBreakMode = NSLineBreakByClipping;
+    CGFloat w = view.bounds.size.width - 32.0;
+    if (w > 0) l.frame = CGRectMake(16.0, l.frame.origin.y, w, l.frame.size.height);
 }
 
 - (void)viewWillAppear:(BOOL)animated {

@@ -329,6 +329,53 @@ static NSRegularExpression *MPTimeRegex(void) {
 
 @end
 
+#pragma mark - 备份类型选择
+
+@interface MPBackupTypeViewController : UITableViewController
+@property (nonatomic, copy) void (^onScope)(NSString *scope);
+@end
+
+@implementation MPBackupTypeViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"选择备份类型";
+    self.tableView = [[UITableView alloc] initWithFrame:self.view.bounds style:UITableViewStyleInsetGrouped];
+    self.tableView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.tableView.delegate = self;
+    self.tableView.dataSource = self;
+}
+
+- (NSInteger)tableView:(UITableView *)__unused tv numberOfRowsInSection:(NSInteger)__unused s { return 3; }
+
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    static NSString *cid = @"typeCell";
+    UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:cid];
+    if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cid];
+    NSArray *titles = @[@"主要备份", @"含插件备份", @"全量备份"];
+    NSArray *subs = @[
+        @"配置、API key、插件登录凭据 · 约 90 KB",
+        @"主要 + 插件代码（plugins-src + node_modules） · 约 3 MB",
+        @"含插件 + 图标、路由历史、用量日志 · 约 18 MB",
+    ];
+    c.textLabel.text = titles[ip.row];
+    c.detailTextLabel.text = subs[ip.row];
+    c.detailTextLabel.numberOfLines = 2;
+    c.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+    c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    return c;
+}
+
+- (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
+    [tv deselectRowAtIndexPath:ip animated:YES];
+    NSArray *scopes = @[@"main", @"plugins", @"full"];
+    NSString *scope = scopes[ip.row];
+    [self dismissViewControllerAnimated:YES completion:nil];
+    if (self.onScope) self.onScope(scope);
+}
+
+@end
+
 #pragma mark - 备份列表
 
 @interface MPBackupListViewController : UITableViewController
@@ -357,7 +404,8 @@ static NSRegularExpression *MPTimeRegex(void) {
     [super viewDidLoad];
     self.fm = [NSFileManager defaultManager];
     self.paths = [[MPBackupListViewController scanBackups] mutableCopy] ?: [NSMutableArray array];
-    self.title = self.modeTitle ?: @"备份";
+    self.title = [NSString stringWithFormat:@"%@（%lu）", self.modeTitle ?: @"备份",
+                  (unsigned long)self.paths.count];
     self.tableView = [[UITableView alloc] initWithFrame:self.view.bounds style:UITableViewStyleInsetGrouped];
     self.tableView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     self.tableView.delegate = self;
@@ -382,15 +430,24 @@ static NSRegularExpression *MPTimeRegex(void) {
     NSDateFormatter *df = [[NSDateFormatter alloc] init];
     df.dateFormat = @"MM-dd HH:mm:ss";
     NSString *base = [p lastPathComponent];
-    NSString *kind = [base hasPrefix:@"pre-restore-"] ? @"恢复前快照" : @"备份";
-    c.textLabel.text = [NSString stringWithFormat:@"%@  %@", kind, [df stringFromDate:d]];
-    unsigned long long size = [attrs[NSFileSize] unsignedLongLongValue];
-    NSUInteger fc = 0;
     NSData *jd = [NSData dataWithContentsOfFile:p];
     id o = jd ? [NSJSONSerialization JSONObjectWithData:jd options:0 error:NULL] : nil;
-    if ([o isKindOfClass:[NSDictionary class]]) fc = [o[@"fileCount"] unsignedIntegerValue];
-    c.detailTextLabel.text = [NSString stringWithFormat:@"%lu 个文件 · %lluKB",
-                              (unsigned long)fc, size / 1024];
+    NSString *scope = [o isKindOfClass:[NSDictionary class]] ? o[@"scope"] : nil;
+    NSUInteger fc = [o isKindOfClass:[NSDictionary class]] ? [o[@"fileCount"] unsignedIntegerValue] : 0;
+
+    NSString *tag;
+    if ([base hasPrefix:@"pre-restore-"])      tag = @"[快照]";
+    else if ([scope isEqualToString:@"main"])  tag = @"[主要]";
+    else if ([scope isEqualToString:@"plugins"]) tag = @"[含插件]";
+    else if ([scope isEqualToString:@"full"])  tag = @"[全量]";
+    else                                        tag = @"[主要]";   // 老备份无 scope 字段
+
+    c.textLabel.text = [NSString stringWithFormat:@"%@  %@", tag, [df stringFromDate:d]];
+    unsigned long long size = [attrs[NSFileSize] unsignedLongLongValue];
+    NSString *human = size >= 1048576
+        ? [NSString stringWithFormat:@"%.1f MB", size / 1048576.0]
+        : [NSString stringWithFormat:@"%llu KB", size / 1024];
+    c.detailTextLabel.text = [NSString stringWithFormat:@"%lu 个文件 · %@", (unsigned long)fc, human];
     c.detailTextLabel.textColor = [UIColor secondaryLabelColor];
     c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     return c;
@@ -413,6 +470,8 @@ static NSRegularExpression *MPTimeRegex(void) {
         BOOL ok = [wself.fm removeItemAtPath:p error:NULL];
         if (ok) [wself.paths removeObjectAtIndex:ip.row];
         [tv deleteRowsAtIndexPaths:@[ip] withRowAnimation:UITableViewRowAnimationAutomatic];
+        wself.title = [NSString stringWithFormat:@"%@（%lu）", wself.modeTitle ?: @"备份",
+                       (unsigned long)wself.paths.count];
         done(ok);
     }];
     return [UISwipeActionsConfiguration configurationWithActions:@[del]];
@@ -457,7 +516,9 @@ static NSRegularExpression *MPTimeRegex(void) {
 - (void)exportBackup:(PSSpecifier *)spec;
 - (void)writeFlag:(NSString *)v;
 - (NSArray<NSString *> *)backupCritical;
-- (NSArray<NSString *> *)backupBlacklist;
+- (NSArray<NSString *> *)backupBlacklistForScope:(NSString *)scope;
+- (void)performBackupWithScope:(NSString *)scope;
+- (void)addFileAtPath:(NSString *)full key:(NSString *)key to:(NSMutableDictionary *)files;
 - (NSArray<NSString *> *)backupPaths;
 - (void)trimBackups;
 - (void)performRestore:(NSString *)path;
@@ -791,63 +852,123 @@ static NSRegularExpression *MPTimeRegex(void) {
              @"install-id", @"trae-session-salt"];
 }
 
-- (NSArray<NSString *> *)backupBlacklist {
-    // 体积大、纯缓存、可再生的不进备份
-    return @[@"icons", @"routing", @"plugin-providers.json", @"plugin-icons.json",
-             @"usage.jsonl", @"auto-backups", @"served.json"];
+- (NSArray<NSString *> *)backupBlacklistForScope:(NSString *)scope {
+    if ([scope isEqualToString:@"main"])
+        return @[@"icons", @"routing", @"library", @"auto-backups",
+                 @"plugin-providers.json", @"plugin-icons.json", @"usage.jsonl", @"served.json"];
+    if ([scope isEqualToString:@"plugins"])
+        return @[@"icons", @"routing", @"auto-backups",
+                 @"plugin-providers.json", @"plugin-icons.json", @"usage.jsonl", @"served.json"];
+    return @[@"served.json"];                            // full
 }
 
 - (void)backupNow:(PSSpecifier *)__unused spec {
+    MPBackupTypeViewController *vc = [[MPBackupTypeViewController alloc] init];
+    __weak typeof(self) wself = self;
+    __weak typeof(vc) wvc = vc;
+    vc.onScope = ^(NSString *scope) {
+        __strong typeof(wvc) svc = wvc;
+        (void)svc;
+        [wself performBackupWithScope:scope];
+    };
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+    [self presentViewController:nav animated:YES completion:nil];
+}
+
+- (void)addFileAtPath:(NSString *)full key:(NSString *)key to:(NSMutableDictionary *)files {
     NSFileManager *fm = [NSFileManager defaultManager];
-    [fm createDirectoryAtPath:BACKUP_DIR withIntermediateDirectories:YES
-                   attributes:@{NSFilePosixPermissions: @0755} error:NULL];
+    BOOL isDir = NO;
+    if (![fm fileExistsAtPath:full isDirectory:&isDir] || isDir) return;
+    NSData *d = [NSData dataWithContentsOfFile:full];
+    if (!d.length) return;
+    files[key] = [d base64EncodedStringWithOptions:0];
+}
 
-    NSMutableDictionary *files = [NSMutableDictionary dictionary];
-    NSArray *names = [fm contentsOfDirectoryAtPath:CONF_DIR error:NULL] ?: @[];
-    NSArray *block = [self backupBlacklist];
-    for (NSString *n in names) {
-        if ([block containsObject:n]) continue;
-        if ([n hasSuffix:@".lock"] || [n hasSuffix:@".tmp"]) continue;
-        NSString *full = [CONF_DIR stringByAppendingPathComponent:n];
-        BOOL isDir = NO;
-        if (![fm fileExistsAtPath:full isDirectory:&isDir] || isDir) continue;
-        NSData *d = [NSData dataWithContentsOfFile:full];
-        if (!d.length) continue;
-        files[n] = [d base64EncodedStringWithOptions:0];
-    }
+- (void)performBackupWithScope:(NSString *)scope {
+    UIAlertController *busy = [UIAlertController alertControllerWithTitle:@"正在备份"
+                                                                 message:@"请稍候…"
+                                                          preferredStyle:UIAlertControllerStyleAlert];
+    [self presentViewController:busy animated:YES completion:nil];
 
-    NSDateFormatter *df = [[NSDateFormatter alloc] init];
-    df.dateFormat = @"yyyyMMdd-HHmmss";
-    NSString *stamp = [df stringFromDate:[NSDate date]];
-    NSISO8601DateFormatter *iso = [[NSISO8601DateFormatter alloc] init];
+    __weak typeof(self) wself = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSMutableDictionary *files = [NSMutableDictionary dictionary];
+        NSArray *block = [wself backupBlacklistForScope:scope];
+        BOOL isMain = [scope isEqualToString:@"main"];
 
-    NSDictionary *payload = @{ @"created": [iso stringFromDate:[NSDate date]] ?: @"",
-                               @"fileCount": @(files.count),
-                               @"files": files };
-    NSData *json = [NSJSONSerialization dataWithJSONObject:payload options:0 error:NULL];
-    NSString *path = [BACKUP_DIR stringByAppendingPathComponent:
-                      [NSString stringWithFormat:@"backup-%@.json", stamp]];
-    if (!json || ![json writeToFile:path atomically:YES]) {
-        [self flashMessage:@"备份失败"];
-        return;
-    }
-    [self trimBackups];
+        // 1) 配置目录
+        if (isMain) {
+            for (NSString *n in [fm contentsOfDirectoryAtPath:CONF_DIR error:NULL] ?: @[]) {
+                if ([block containsObject:n]) continue;
+                if ([n hasSuffix:@".lock"] || [n hasSuffix:@".tmp"]) continue;
+                [wself addFileAtPath:[CONF_DIR stringByAppendingPathComponent:n] key:n to:files];
+            }
+        } else {
+            NSDirectoryEnumerator *en = [fm enumeratorAtPath:CONF_DIR];
+            for (NSString *rel in en) {
+                NSString *top = [[rel componentsSeparatedByString:@"/"] firstObject];
+                if ([block containsObject:top]) { [en skipDescendants]; continue; }
+                NSString *base = [rel lastPathComponent];
+                if ([base hasSuffix:@".lock"] || [base hasSuffix:@".tmp"]) continue;
+                NSString *key = [@".config/magpie" stringByAppendingPathComponent:rel];
+                [wself addFileAtPath:[CONF_DIR stringByAppendingPathComponent:rel] key:key to:files];
+            }
+        }
 
-    // 自检：关键文件缺失必须告知，不能静默生成残缺备份
-    NSMutableArray *missing = [NSMutableArray array];
-    for (NSString *k in [self backupCritical]) {
-        if (!files[k]) [missing addObject:k];
-    }
-    if (missing.count) {
-        [self flashMessage:[NSString stringWithFormat:@"已备份 %lu 个文件，但缺 %lu 个关键项：%@",
-                            (unsigned long)files.count, (unsigned long)missing.count,
-                            [missing componentsJoinedByString:@", "]]];
-    } else {
-        [self flashMessage:[NSString stringWithFormat:@"已备份 %lu 个文件（关键项齐全）",
-                            (unsigned long)files.count]];
-    }
-    PSSpecifier *bs = [self specifierWithID:@"backupCountRow"];
-    if (bs) [self reloadSpecifier:bs];
+        // 2) 插件代码
+        if (!isMain) {
+            for (NSString *dir in @[@"plugins-src", @"node_modules"]) {
+                NSString *abs = [MAGPIE_ROOT stringByAppendingPathComponent:dir];
+                NSDirectoryEnumerator *en = [fm enumeratorAtPath:abs];
+                for (NSString *rel in en) {
+                    NSString *key = [dir stringByAppendingPathComponent:rel];
+                    [wself addFileAtPath:[abs stringByAppendingPathComponent:rel] key:key to:files];
+                }
+            }
+        }
+
+        NSDateFormatter *df = [[NSDateFormatter alloc] init];
+        df.dateFormat = @"yyyyMMdd-HHmmss";
+        NSString *stamp = [df stringFromDate:[NSDate date]];
+        NSISO8601DateFormatter *iso = [[NSISO8601DateFormatter alloc] init];
+        NSDictionary *payload = @{ @"scope": scope,
+                                   @"created": [iso stringFromDate:[NSDate date]] ?: @"",
+                                   @"fileCount": @(files.count),
+                                   @"files": files };
+        NSData *json = [NSJSONSerialization dataWithJSONObject:payload options:0 error:NULL];
+
+        NSError *err = nil;
+        [fm createDirectoryAtPath:BACKUP_DIR withIntermediateDirectories:YES
+                       attributes:@{NSFilePosixPermissions: @0755} error:NULL];
+        NSString *path = [BACKUP_DIR stringByAppendingPathComponent:
+                          [NSString stringWithFormat:@"backup-%@-%@.json", scope, stamp]];
+        BOOL ok = json && [json writeToFile:path atomically:YES];
+        NSUInteger count = files.count;
+
+        NSMutableArray *missing = [NSMutableArray array];
+        if (ok && isMain) {
+            for (NSString *k in [wself backupCritical]) {
+                if (!files[k]) [missing addObject:k];
+            }
+        }
+        if (ok) [wself trimBackups];
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [busy dismissViewControllerAnimated:YES completion:^{
+                if (!ok) {
+                    [wself flashMessage:@"备份失败，检查存储空间"];
+                } else if (missing.count) {
+                    [wself flashMessage:[NSString stringWithFormat:
+                        @"已备份 %lu 个文件，但缺 %lu 个关键项", (unsigned long)count,
+                        (unsigned long)missing.count]];
+                } else {
+                    [wself flashMessage:[NSString stringWithFormat:
+                        @"已备份 %lu 个文件", (unsigned long)count]];
+                }
+            }];
+        });
+    });
 }
 
 - (NSArray<NSString *> *)backupPaths {
@@ -880,6 +1001,21 @@ static NSRegularExpression *MPTimeRegex(void) {
     vc.onPick = ^(NSString *path) {
         __strong typeof(wvc) svc = wvc;
         if (!svc) return;
+
+        // 本版恢复只支持「主要」档，避免插件目录覆盖风险
+        NSData *jd = [NSData dataWithContentsOfFile:path];
+        id jo = jd ? [NSJSONSerialization JSONObjectWithData:jd options:0 error:NULL] : nil;
+        NSString *scope = [jo isKindOfClass:[NSDictionary class]] ? jo[@"scope"] : nil;
+        if (scope && ![scope isEqualToString:@"main"]) {
+            UIAlertController *warn = [UIAlertController
+                alertControllerWithTitle:@"暂不支持恢复该档"
+                                 message:@"本版只能恢复「主要」档。含插件/全量档请先在电脑上核对后再处理。"
+                          preferredStyle:UIAlertControllerStyleAlert];
+            [warn addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault handler:nil]];
+            [wself presentViewController:warn animated:YES completion:nil];
+            return;
+        }
+
         UIAlertController *ac = [UIAlertController
             alertControllerWithTitle:@"确认恢复？"
                              message:@"会覆盖当前供应商/登录/插件配置，恢复过程自动停服再启动"

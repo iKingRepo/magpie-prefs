@@ -13,6 +13,8 @@
 #define PROXY_LOG     @"/var/mobile/Library/Magpie/logs/proxy.log"
 #define PANEL_URL     @"http://127.0.0.1:3430/?k=magpieios2026key"
 #define MAX_LINES     600
+#define USAGE_FILE    @"/var/mobile/Library/Magpie/.config/magpie/usage.jsonl"
+#define PROVIDERS_FILE @"/var/mobile/Library/Magpie/.config/magpie/providers.json"
 
 #pragma mark - 日志查看器
 
@@ -336,12 +338,27 @@ static NSRegularExpression *MPTimeRegex(void) {
 @property (nonatomic, copy) NSString *lastServiceLine;
 @property (nonatomic, assign) BOOL didInitialLoad;
 @property (nonatomic, strong) NSTimer *heartbeatTimer;
+@property (nonatomic, strong) NSDictionary *statsCache;
+@property (nonatomic, assign) NSTimeInterval statsAt;
+@property (nonatomic, assign) NSTimeInterval deadSince;
+@property (nonatomic, assign) int healAttempts;
+@property (nonatomic, assign) NSTimeInterval lastHealAt;
+@property (nonatomic, assign) NSUInteger statsTick;
 @end
 
 @interface MagpieRootListController ()
 - (void)applyServiceLineToSpecifier;
 - (void)appWillEnterForeground:(NSNotification *)n;
 - (void)appDidBecomeActive:(NSNotification *)n;
+- (NSDictionary *)usageStats;
+- (id)usageText:(PSSpecifier *)spec;
+- (id)providersText:(PSSpecifier *)spec;
+- (void)copyPanel:(PSSpecifier *)spec;
+- (void)copyGateway:(PSSpecifier *)spec;
+- (void)showUsageDetail;
+- (void)showProviderDetail;
+- (void)autoHealTick;
+- (void)statsRowTapped:(UITapGestureRecognizer *)g;
 @end
 
 @implementation MagpieRootListController
@@ -428,8 +445,13 @@ static NSRegularExpression *MPTimeRegex(void) {
 }
 
 - (void)syncRestartButton {
-    PSSpecifier *rst = [self specifierWithLabel:@"重启服务"];
-    if (rst) [rst setProperty:@(![self isRestarting]) forKey:@"enabled"];
+    UITableView *tv = [self findTableView:self.view];
+    if (!tv) return;
+    BOOL on = ![self isRestarting];
+    for (UITableViewCell *c in tv.visibleCells) {
+        UIButton *b = (UIButton *)[c.contentView viewWithTag:9001];
+        if (b) b.enabled = on;
+    }
 }
 
 #pragma mark 状态行（单行 + SF 心跳图标）
@@ -457,12 +479,15 @@ static NSRegularExpression *MPTimeRegex(void) {
     if (age > 30)      [s appendFormat:@"  · 心跳丢失 %ld秒", age];
     else if (age > 10) [s appendFormat:@"  · 心跳延迟 %ld秒", age];
 
-    // 运行时长（变化慢，替代 N 秒前）
+    // 运行时长：到哪一级才显示哪一级（秒 → 分秒 → 时分秒 → 天时分）
     if (since > 0) {
         long up = (long)([[NSDate date] timeIntervalSince1970] - since);
-        if (up >= 3600)    [s appendFormat:@"  · 已运行 %ld小时%ld分", up / 3600, (up % 3600) / 60];
-        else if (up >= 60) [s appendFormat:@"  · 已运行 %ld分", up / 60];
-        else if (up >= 0)  [s appendFormat:@"  · 已运行 %ld秒", up];
+        long d = up / 86400, h = (up % 86400) / 3600;
+        long m = (up % 3600) / 60, sec = up % 60;
+        if (d > 0)      [s appendFormat:@"  · 已运行 %ld天%ld小时%ld分", d, h, m];
+        else if (h > 0) [s appendFormat:@"  · 已运行 %ld小时%ld分%ld秒", h, m, sec];
+        else if (m > 0) [s appendFormat:@"  · 已运行 %ld分%ld秒", m, sec];
+        else            [s appendFormat:@"  · 已运行 %ld秒", sec];
     }
     return s;
 }
@@ -512,7 +537,181 @@ static NSRegularExpression *MPTimeRegex(void) {
     __weak typeof(self) wself = self;
     self.heartbeatTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *t) {
         [wself refreshServiceGroup];
+        [wself autoHealTick];
+        wself.statsTick++;
+        if (wself.statsTick % 15 == 0) {
+            PSSpecifier *u = [self specifierWithID:@"usageRow"];
+            PSSpecifier *p = [self specifierWithID:@"providerRow"];
+            if (u) [wself reloadSpecifier:u];
+            if (p) [wself reloadSpecifier:p];
+        }
     }];
+}
+
+#pragma mark 统计
+
+// 读 usage.jsonl，只统计今天；20 秒缓存，避免每秒心跳反复解析大文件
+- (NSDictionary *)usageStats {
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    if (self.statsCache && now - self.statsAt < 20) return self.statsCache;
+
+    long req = 0, inTok = 0, outTok = 0, err = 0;
+    NSMutableDictionary *perProvider = [NSMutableDictionary dictionary];
+    NSMutableDictionary *perModel = [NSMutableDictionary dictionary];
+
+    NSString *raw = [NSString stringWithContentsOfFile:USAGE_FILE encoding:NSUTF8StringEncoding error:NULL];
+    if (raw.length) {
+        NSISO8601DateFormatter *f = [[NSISO8601DateFormatter alloc] init];
+        f.formatOptions = NSISO8601DateFormatWithInternetDateTime | NSISO8601DateFormatWithFractionalSeconds;
+        NSCalendar *cal = [NSCalendar currentCalendar];
+
+        // 只看最后 4000 行，今天的记录都在尾部
+        NSArray<NSString *> *lines = [raw componentsSeparatedByString:@"\n"];
+        NSUInteger start = lines.count > 4000 ? lines.count - 4000 : 0;
+        for (NSUInteger i = start; i < lines.count; i++) {
+            NSString *ln = lines[i];
+            if (ln.length < 10) continue;
+            NSData *d = [ln dataUsingEncoding:NSUTF8StringEncoding];
+            id o = [NSJSONSerialization JSONObjectWithData:d options:0 error:NULL];
+            if (![o isKindOfClass:[NSDictionary class]]) continue;
+            NSString *ts = o[@"t"];
+            if (![ts isKindOfClass:[NSString class]]) continue;
+            NSDate *date = [f dateFromString:ts];
+            if (!date || ![cal isDateInToday:date]) continue;
+
+            req++;
+            inTok  += [o[@"in"] longValue];
+            outTok += [o[@"out"] longValue];
+            long st = [o[@"status"] longValue];
+            BOOL bad = (st != 0 && st != 200);
+            if (bad) err++;
+
+            NSString *pv = o[@"provider"] ?: @"?";
+            NSMutableDictionary *p = perProvider[pv];
+            if (!p) { p = [NSMutableDictionary dictionary]; perProvider[pv] = p; }
+            p[@"req"] = @([p[@"req"] longValue] + 1);
+            if (bad) p[@"err"] = @([p[@"err"] longValue] + 1);
+
+            NSString *md = o[@"model"] ?: @"?";
+            NSMutableDictionary *m = perModel[md];
+            if (!m) { m = [NSMutableDictionary dictionary]; perModel[md] = m; }
+            m[@"req"] = @([m[@"req"] longValue] + 1);
+            m[@"in"]  = @([m[@"in"]  longValue] + [o[@"in"] longValue]);
+            m[@"out"] = @([m[@"out"] longValue] + [o[@"out"] longValue]);
+            if (bad) m[@"err"] = @([m[@"err"] longValue] + 1);
+        }
+    }
+
+    NSInteger providerCount = 0;
+    NSData *pd = [NSData dataWithContentsOfFile:PROVIDERS_FILE];
+    if (pd) {
+        id po = [NSJSONSerialization JSONObjectWithData:pd options:0 error:NULL];
+        if ([po isKindOfClass:[NSDictionary class]] && [po[@"providers"] isKindOfClass:[NSArray class]])
+            providerCount = [po[@"providers"] count];
+    }
+
+    self.statsCache = @{ @"req": @(req), @"in": @(inTok), @"out": @(outTok), @"err": @(err),
+                         @"providers": perProvider, @"models": perModel,
+                         @"providerCount": @(providerCount) };
+    self.statsAt = now;
+    return self.statsCache;
+}
+
+- (NSString *)humanTokens:(long)v {
+    if (v >= 1000000) return [NSString stringWithFormat:@"%.1fM", v / 1000000.0];
+    if (v >= 1000)    return [NSString stringWithFormat:@"%.1fK", v / 1000.0];
+    return [NSString stringWithFormat:@"%ld", v];
+}
+
+- (id)usageText:(PSSpecifier *)__unused spec {
+    NSDictionary *st = [self usageStats];
+    long req = [st[@"req"] longValue], inT = [st[@"in"] longValue], outT = [st[@"out"] longValue];
+    if (req == 0) return @"今日暂无请求";
+    return [NSString stringWithFormat:@"%ld 次 · %@ / %@",
+            req, [self humanTokens:inT], [self humanTokens:outT]];
+}
+
+- (id)providersText:(PSSpecifier *)__unused spec {
+    NSDictionary *st = [self usageStats];
+    NSInteger cnt = [st[@"providerCount"] integerValue];
+    long err = [st[@"err"] longValue];
+    if (err > 0) return [NSString stringWithFormat:@"%ld 个 · 今日失败 %ld", (long)cnt, err];
+    return [NSString stringWithFormat:@"%ld 个 · 全部正常", (long)cnt];
+}
+
+- (void)showUsageDetail {
+    NSDictionary *st = [self usageStats];
+    NSDictionary *models = st[@"models"];
+    NSMutableArray *rows = [NSMutableArray array];
+    for (NSString *k in models) {
+        NSDictionary *m = models[k];
+        BOOL bad = [m[@"err"] longValue] > 0;
+        [rows addObject:[NSString stringWithFormat:@"%@\n  %ld 次 · ↓%@ ↑%@%@",
+                         k, [m[@"req"] longValue], [self humanTokens:[m[@"in"] longValue]],
+                         [self humanTokens:[m[@"out"] longValue]],
+                         bad ? @" · 有失败" : @""]];
+    }
+    NSString *body = rows.count ? [rows componentsJoinedByString:@"\n\n"] : @"今日暂无请求";
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"今日用量（按模型）"
+                                                               message:body
+                                                        preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)showProviderDetail {
+    NSDictionary *st = [self usageStats];
+    NSDictionary *prov = st[@"providers"];
+    NSMutableArray *rows = [NSMutableArray array];
+    for (NSString *k in prov) {
+        NSDictionary *p = prov[k];
+        long e = [p[@"err"] longValue];
+        [rows addObject:[NSString stringWithFormat:@"%@\n  %ld 次%@", k, [p[@"req"] longValue],
+                         e ? [NSString stringWithFormat:@" · 失败 %ld", e] : @" · 正常"]];
+    }
+    NSString *body = rows.count ? [rows componentsJoinedByString:@"\n\n"] : @"今日暂无请求";
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"今日供应商"
+                                                               message:body
+                                                        preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)copyPanel:(PSSpecifier *)__unused spec {
+    [UIPasteboard generalPasteboard].string = PANEL_URL;
+    [self flashMessage:@"已复制面板地址（含密码）"];
+}
+
+- (void)copyGateway:(PSSpecifier *)__unused spec {
+    [UIPasteboard generalPasteboard].string = @"http://127.0.0.1:3425/v1";
+    [self flashMessage:@"已复制网关地址"];
+}
+
+// 服务自愈：enabled=1 但连续 30 秒不在 running，自动拉起；5 分钟最多 2 次，连败 3 次停手
+- (void)autoHealTick {
+    if (![[self flagValue] isEqualToString:@"1"]) { self.deadSince = 0; return; }
+    if ([self isRestarting] || self.pendingRestart) return;
+
+    NSString *ph = [self currentPhase];
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+
+    if ([ph isEqualToString:@"running"]) {
+        self.deadSince = 0;
+        // 稳定运行超过 5 分钟就重置失败计数
+        NSDictionary *st = [self statusDict];
+        long since = [st[@"since"] longValue];
+        if (since > 0 && now - since > 300) self.healAttempts = 0;
+        return;
+    }
+
+    if (self.deadSince == 0) { self.deadSince = now; return; }
+    if (now - self.deadSince < 30) return;           // 未满 30 秒不动
+    if (self.healAttempts >= 3) return;              // 连败 3 次停手
+    if (now - self.lastHealAt < 300 && self.healAttempts >= 2) return;  // 5 分钟内最多 2 次
+
+    self.healAttempts++;
+    self.lastHealAt = now;
+    [self restartService:nil];
 }
 
 - (id)panelText:(PSSpecifier *)__unused spec { return @"127.0.0.1:3430"; }
@@ -551,6 +750,47 @@ static NSRegularExpression *MPTimeRegex(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         [wself refreshServiceGroup];
     });
+}
+
+// 重启按钮注入到「服务」行右侧；统计行可点击看明细
+- (void)tableView:(UITableView *)__unused tv willDisplayCell:(UITableViewCell *)cell
+ forRowAtIndexPath:(NSIndexPath *)ip {
+    PSSpecifier *sp = [self specifierAtIndexPath:ip];
+    NSString *ident = [sp propertyForKey:@"id"];
+    if ([ident isEqualToString:@"restartRow"]) {
+        UIButton *b = [cell.contentView viewWithTag:9001];
+        if (!b) {
+            b = [UIButton buttonWithType:UIButtonTypeSystem];
+            [b setTitle:@"重启" forState:UIControlStateNormal];
+            b.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+            b.tag = 9001;
+            b.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
+            [b addTarget:self action:@selector(restartService:) forControlEvents:UIControlEventTouchUpInside];
+            [cell.contentView addSubview:b];
+        }
+        CGFloat W = 64, H = 30;
+        b.frame = CGRectMake(cell.contentView.bounds.size.width - W - 16,
+                             (cell.contentView.bounds.size.height - H) / 2, W, H);
+        b.enabled = ![self isRestarting];
+    }
+    if ([ident isEqualToString:@"usageRow"] || [ident isEqualToString:@"providerRow"]) {
+        while (cell.gestureRecognizers.count) {
+            [cell removeGestureRecognizer:cell.gestureRecognizers.lastObject];
+        }
+        [cell addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self
+                                                                          action:@selector(statsRowTapped:)]];
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+    }
+}
+
+- (void)statsRowTapped:(UITapGestureRecognizer *)g {
+    UITableView *tv = [self findTableView:self.view];
+    CGPoint pt = [g locationInView:tv];
+    NSIndexPath *ip = [tv indexPathForRowAtPoint:pt];
+    PSSpecifier *sp = ip ? [self specifierAtIndexPath:ip] : nil;
+    NSString *ident = [sp propertyForKey:@"id"];
+    if ([ident isEqualToString:@"usageRow"])         [self showUsageDetail];
+    else if ([ident isEqualToString:@"providerRow"])  [self showProviderDetail];
 }
 
 // header 即将上屏：这是唯一能保证「一出生就是正确文案」的时机

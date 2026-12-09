@@ -23,7 +23,9 @@
 #define TZ_MARK_FILE  [MP_ROOT stringByAppendingPathComponent:@"etc/logs_local_since"]
 #define DAEMON_LOG    [MP_ROOT stringByAppendingPathComponent:@"logs/daemon.log"]
 #define PROXY_LOG     [MP_ROOT stringByAppendingPathComponent:@"logs/proxy.log"]
-#define PANEL_URL     @"http://127.0.0.1:3430/?k=magpieios2026key"
+// 面板地址只保留基址，key 运行时从 etc/magpie-start 的 export MAGPIE_WEB_KEY= 读取。
+// 之前把 key 写死在宏里，导致用户改密码后「打开面板/复制面板」直接 401。
+#define PANEL_BASE    @"http://127.0.0.1:3430/"
 #define MAX_LINES     600
 #define USAGE_FILE    [MP_ROOT stringByAppendingPathComponent:@".config/magpie/usage.jsonl"]
 #define PROVIDERS_FILE [MP_ROOT stringByAppendingPathComponent:@".config/magpie/providers.json"]
@@ -676,6 +678,7 @@ static NSString *MPFmtTokens(long v) {
 @end
 
 @interface MagpieRootListController ()
+@property (nonatomic, copy) NSString *cachedWebKey;
 - (void)applyServiceLineToSpecifier;
 - (CGFloat)fitFontSizeForText:(NSString *)txt base:(CGFloat)base maxWidth:(CGFloat)w;
 - (void)appWillEnterForeground:(NSNotification *)n;
@@ -699,6 +702,8 @@ static NSString *MPFmtTokens(long v) {
 - (id)providersText:(PSSpecifier *)spec;
 - (void)copyPanel:(PSSpecifier *)spec;
 - (void)copyGateway:(PSSpecifier *)spec;
+- (NSString *)webKey;
+- (NSString *)panelURLString;
 - (void)showUsageDetail;
 - (void)showProviderDetail;
 - (void)showTotalDetail;
@@ -1953,8 +1958,9 @@ static NSString *MPFmtTokens(long v) {
 
 
 - (void)copyPanel:(PSSpecifier *)__unused spec {
-    [UIPasteboard generalPasteboard].string = PANEL_URL;
-    [self flashMessage:[NSString stringWithFormat:@"已复制：%@", PANEL_URL]];
+    NSString *u = [self panelURLString];
+    [UIPasteboard generalPasteboard].string = u;
+    [self flashMessage:[NSString stringWithFormat:@"已复制：%@", u]];
 }
 
 - (void)copyGateway:(PSSpecifier *)__unused spec {
@@ -2372,7 +2378,7 @@ static NSString *MPFmtTokens(long v) {
 #pragma mark 其它操作
 
 - (void)openPanel:(PSSpecifier *)__unused spec {
-    NSURL *u = [NSURL URLWithString:PANEL_URL];
+    NSURL *u = [NSURL URLWithString:[self panelURLString]];
     UIApplication *app = [UIApplication sharedApplication];
     if ([app respondsToSelector:@selector(openURL:options:completionHandler:)]) {
         [app openURL:u options:@{} completionHandler:nil];
@@ -2395,22 +2401,54 @@ static NSString *MPFmtTokens(long v) {
 }
 
 - (NSString *)webKey {
-    // 优先从看门狗脚本读取真实值
+    // 从看门狗脚本读取真实值：export MAGPIE_WEB_KEY=xxx
+    // 结果缓存到 ivar，避免每次点按钮都读一遍文件。
+    if (self.cachedWebKey) return self.cachedWebKey;
+
     NSString *script = [NSString stringWithContentsOfFile:
                         [MP_ROOT stringByAppendingPathComponent:@"etc/magpie-start"]
                                                  encoding:NSUTF8StringEncoding error:NULL];
+    NSString *key = nil;
     if (script.length) {
         for (NSString *line in [script componentsSeparatedByString:@"\n"]) {
             NSString *t = [line stringByTrimmingCharactersInSet:
-                           [NSCharacterSet whitespaceCharacterSet]];
-            if ([t hasPrefix:@"export MAGPIE_WEB_KEY="]) {
-                NSString *v = [t substringFromIndex:@"export MAGPIE_WEB_KEY=".length];
-                v = [v stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-                if (v.length) return v;
+                           [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if (![t hasPrefix:@"export MAGPIE_WEB_KEY="]) continue;
+            NSString *v = [t substringFromIndex:@"export MAGPIE_WEB_KEY=".length];
+            v = [v stringByTrimmingCharactersInSet:
+                 [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            // 剥掉 shell 引号，兼容 export MAGPIE_WEB_KEY="abc" / 'abc'
+            if (v.length >= 2) {
+                unichar a = [v characterAtIndex:0];
+                unichar b = [v characterAtIndex:v.length - 1];
+                if ((a == '"' && b == '"') || (a == '\'' && b == '\'')) {
+                    v = [v substringWithRange:NSMakeRange(1, v.length - 2)];
+                }
             }
+            // 去掉行内注释
+            NSRange hash = [v rangeOfString:@" #"];
+            if (hash.location != NSNotFound) {
+                v = [[v substringToIndex:hash.location]
+                     stringByTrimmingCharactersInSet:
+                     [NSCharacterSet whitespaceCharacterSet]];
+            }
+            if (v.length) { key = v; break; }
         }
     }
-    return @"magpieios2026key";
+    // 兜底：脚本缺失或格式变了也不至于拼出空 key
+    if (key.length == 0) key = @"magpieios2026key";
+
+    self.cachedWebKey = key;
+    return key;
+}
+
+// 拼出带 key 的完整面板地址
+- (NSString *)panelURLString {
+    NSString *k = [self webKey];
+    // key 允许含特殊字符，做一次 URL 编码
+    NSString *esc = [k stringByAddingPercentEncodingWithAllowedCharacters:
+                     [NSCharacterSet URLQueryAllowedCharacterSet]];
+    return [NSString stringWithFormat:@"%@?k=%@", PANEL_BASE, esc ?: k];
 }
 
 - (void)flashMessage:(NSString *)msg {

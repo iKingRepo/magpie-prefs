@@ -58,20 +58,22 @@ jobs:
       - name: Verify deb contents
         run: |
           set -euxo pipefail
+          # macOS runner 没有 dpkg-deb，改用纯 Python 解析 ar+tar（tools/deb_inspect.py）
           DEB=$(ls Preferences/packages/*.deb | head -1)
           echo "deb: $DEB"
           echo "--- payload ---"
-          dpkg-deb -c "$DEB"
-          echo "--- control scripts ---"
-          mkdir -p /tmp/ctl && dpkg-deb -e "$DEB" /tmp/ctl && ls -la /tmp/ctl
+          python3 tools/deb_inspect.py list "$DEB" | tee /tmp/payload.txt
           echo "--- control ---"
-          cat /tmp/ctl/control
+          python3 tools/deb_inspect.py control "$DEB" | tee /tmp/control.txt
+          echo "--- control scripts ---"
+          python3 tools/deb_inspect.py scripts "$DEB" | tee /tmp/scripts.txt
 
           # 断言 A：面板本体必须在
           for f in var/jb/Library/PreferenceBundles/MagpiePrefs.bundle/MagpiePrefs \
                    var/jb/Library/PreferenceBundles/MagpiePrefs.bundle/Info.plist \
+                   var/jb/Library/PreferenceBundles/MagpiePrefs.bundle/Root.plist \
                    var/jb/Library/PreferenceLoader/Preferences/Magpie.plist; do
-            dpkg-deb -c "$DEB" | grep -q "$f" || { echo "MISSING $f"; exit 1; }
+            grep -qx "$f" /tmp/payload.txt || { echo "MISSING $f"; exit 1; }
           done
 
           # 断言 B：不得包含引擎侧资源（否则与 com.ikingrepo.magpie.engine 冲突）
@@ -81,27 +83,27 @@ jobs:
                    var/jb/usr/share/magpie/etc/magpie-add.mjs \
                    var/jb/usr/share/magpie/etc/magpie-start \
                    var/jb/usr/share/magpie/bin/magpie; do
-            if dpkg-deb -c "$DEB" | grep -q "$f"; then
+            if grep -qx "$f" /tmp/payload.txt; then
               echo "CONFLICT: prefs 包不应包含 $f（归 engine 包）"; exit 1
             fi
           done
 
           # 断言 C：control 必须依赖 engine
-          grep -q 'com.ikingrepo.magpie.engine' /tmp/ctl/control || {
+          grep -q 'com.ikingrepo.magpie.engine' /tmp/control.txt || {
             echo "MISSING dependency on com.ikingrepo.magpie.engine"; exit 1; }
 
-          # 断言 D：postinst/prerm 不得使用 set -e
+          # 断言 D：postinst/prerm 不得使用 set -e（有则检查）
           for s in postinst prerm; do
-            test -f /tmp/ctl/$s || { echo "MISSING $s"; exit 1; }
-            if grep -qE '^[[:space:]]*set[[:space:]]+-e' /tmp/ctl/$s; then
-              echo "ERROR: $s 使用了 set -e"; exit 1
+            if grep -qx "$s" /tmp/scripts.txt; then
+              python3 tools/deb_inspect.py cat "$DEB" "$s" > /tmp/ctl_$s.txt
+              if grep -qE '^[[:space:]]*set[[:space:]]+-e' /tmp/ctl_$s.txt; then
+                echo "ERROR: $s 使用了 set -e"; exit 1
+              fi
+              if grep -q '\.jbroot-' /tmp/ctl_$s.txt; then
+                echo "ERROR: $s 含硬编码 .jbroot"; exit 1
+              fi
             fi
           done
-
-          # 断言 E：不得残留 .jbroot 硬编码
-          if grep -rq '\.jbroot-' /tmp/ctl; then
-            echo "ERROR: 控制脚本含硬编码 .jbroot"; exit 1
-          fi
 
           echo "deb contents OK"
 

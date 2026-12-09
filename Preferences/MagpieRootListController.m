@@ -17,6 +17,7 @@
 #define PROVIDERS_FILE @"/var/mobile/Library/Magpie/.config/magpie/providers.json"
 #define CONF_DIR      @"/var/mobile/Library/Magpie/.config/magpie"
 #define BACKUP_DIR    @"/var/mobile/Library/Magpie/backups"
+#define TOTAL_CACHE_FILE @"/var/mobile/Library/Magpie/.prefs-total-cache.json"
 
 #pragma mark - 日志查看器
 
@@ -533,6 +534,7 @@ static NSRegularExpression *MPTimeRegex(void) {
 
 @interface MagpieRootListController ()
 - (void)applyServiceLineToSpecifier;
+- (CGFloat)fitFontSizeForText:(NSString *)txt base:(CGFloat)base maxWidth:(CGFloat)w;
 - (void)appWillEnterForeground:(NSNotification *)n;
 - (void)appDidBecomeActive:(NSNotification *)n;
 - (NSDictionary *)usageStats;
@@ -737,7 +739,15 @@ static NSRegularExpression *MPTimeRegex(void) {
 
 - (void)applyServiceAttributed:(UILabel *)l line:(NSString *)line {
     NSString *full = [@"● " stringByAppendingString:line];
-    UIFont *font = l.font ?: [UIFont systemFontOfSize:13.0];
+    UIFont *base = l.font ?: [UIFont systemFontOfSize:13.0];
+    // 行内自适应：超出可用宽度按比例缩字号，最小 10pt，绝不截断
+    CGFloat avail = l.superview.bounds.size.width - 32.0;
+    CGFloat need = [full sizeWithAttributes:@{NSFontAttributeName: base}].width;
+    UIFont *font = base;
+    if (avail > 0 && need > avail) {
+        CGFloat fs = MAX(10.0, floor(base.pointSize * avail / need * 10.0) / 10.0);
+        font = [UIFont systemFontOfSize:fs];
+    }
     NSMutableAttributedString *as = [[NSMutableAttributedString alloc] initWithString:full];
     [as addAttribute:NSFontAttributeName value:font range:NSMakeRange(0, full.length)];
     [as addAttribute:NSForegroundColorAttributeName value:[self serviceDotColor]
@@ -748,6 +758,16 @@ static NSRegularExpression *MPTimeRegex(void) {
                     range:NSMakeRange(2, full.length - 2)];
     }
     l.attributedText = as;
+}
+
+// 行内自适应：宽度不够就按比例缩小字号，最小 11pt，绝不截断
+- (CGFloat)fitFontSizeForText:(NSString *)txt base:(CGFloat)base maxWidth:(CGFloat)w {
+    if (txt.length == 0 || w <= 0) return base;
+    UIFont *f = [UIFont monospacedDigitSystemFontOfSize:base weight:UIFontWeightRegular];
+    CGFloat need = [txt sizeWithAttributes:@{NSFontAttributeName: f}].width;
+    if (need <= w) return base;
+    CGFloat size = floor(base * w / need * 10.0) / 10.0;   // 精确到 0.1pt，避免抖动
+    return MAX(11.0, size);
 }
 
 - (void)dyeStatsCell:(UITableViewCell *)cell ident:(NSString *)ident {
@@ -784,6 +804,14 @@ static NSRegularExpression *MPTimeRegex(void) {
     }
     if (!txt) return;
 
+    // 可用宽度：cell 宽 - 左边标签 - 右边内边距，留呼吸空间
+    CGFloat avail = cell.contentView.bounds.size.width - 120.0;
+    if (avail > 0) {
+        CGFloat fs = [self fitFontSizeForText:txt base:15.0 maxWidth:avail];
+        if (fs < 14.9) mono = [UIFont monospacedDigitSystemFontOfSize:fs
+                                                              weight:UIFontWeightRegular];
+    }
+
     NSMutableAttributedString *as = [[NSMutableAttributedString alloc] initWithString:txt];
     [as addAttribute:NSFontAttributeName value:mono range:NSMakeRange(0, txt.length)];
     [as addAttribute:NSForegroundColorAttributeName value:color range:NSMakeRange(0, txt.length)];
@@ -791,8 +819,16 @@ static NSRegularExpression *MPTimeRegex(void) {
         [as addAttribute:NSForegroundColorAttributeName
                     value:[UIColor systemRedColor] range:accent];
     }
-    if (![cell.detailTextLabel.attributedText isEqualToAttributedString:as]) {
-        cell.detailTextLabel.attributedText = as;
+    UILabel *dl = cell.detailTextLabel;
+    if (![dl.attributedText isEqualToAttributedString:as]) {
+        dl.attributedText = as;
+        // 文本长度变化后必须让 label 重算宽度，
+        // 否则 PSStaticTextCell 沿用首次布局的宽度，长文本被截断成 "1,732..."
+        [dl invalidateIntrinsicContentSize];
+        [cell setNeedsLayout];
+        [cell layoutIfNeeded];
+        // 布局过程可能把 attributedText 重置成纯文本，这里再补一次，保证最终状态确定
+        if (![dl.attributedText isEqualToAttributedString:as]) dl.attributedText = as;
     }
 }
 
@@ -833,6 +869,9 @@ static NSRegularExpression *MPTimeRegex(void) {
     left.textColor = [UIColor labelColor];
     if (!left.font) left.font = [UIFont systemFontOfSize:13.0];
     left.numberOfLines = 1;
+    left.lineBreakMode = NSLineBreakByClipping;
+    left.adjustsFontSizeToFitWidth = YES;
+    left.minimumScaleFactor = 0.8;
 
     // 右侧单独一个 label，右对齐显示更新时间
     UILabel *right = (UILabel *)[view viewWithTag:9005];
@@ -849,6 +888,9 @@ static NSRegularExpression *MPTimeRegex(void) {
     NSString *newText = [NSString stringWithFormat:@"更新于 %@", age];
     if (![right.text isEqualToString:newText]) right.text = newText;   // 相同就不重绘，减少闪动
     right.font = left.font;
+    right.lineBreakMode = NSLineBreakByClipping;
+    right.adjustsFontSizeToFitWidth = YES;
+    right.minimumScaleFactor = 0.8;
     // 与下方 cell 内容区右边界对齐：卡片 16pt 外边距 + 16pt 内边距 = 32pt
     CGFloat inset = 32.0;
     CGFloat w = view.bounds.size.width - inset * 2.0;
@@ -921,6 +963,8 @@ static NSRegularExpression *MPTimeRegex(void) {
     l.lineBreakMode = NSLineBreakByClipping;
     CGFloat w = hv.bounds.size.width - 32.0;
     if (w > 0) l.frame = CGRectMake(16.0, l.frame.origin.y, w, l.frame.size.height);
+    l.adjustsFontSizeToFitWidth = YES;      // 兜底：仍然超出就再压一点
+    l.minimumScaleFactor = 0.75;
     self.lastServiceLine = line;
 }
 
@@ -1269,7 +1313,11 @@ static NSRegularExpression *MPTimeRegex(void) {
                 wself.totalCache = st;
                 wself.totalAt = [[NSDate date] timeIntervalSince1970];
                 wself.totalLoading = NO;
+                [st writeToFile:TOTAL_CACHE_FILE atomically:YES];
                 [wself applyStatsColors];      // 原地重绘，保持 secondaryLabelColor
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [wself applyStatsColors];  // 下一轮 runloop 再补一次，覆盖刚上屏的 cell
+                });
             });
         });
     }
@@ -1790,6 +1838,16 @@ static NSRegularExpression *MPTimeRegex(void) {
  forRowAtIndexPath:(NSIndexPath *)ip {
     PSSpecifier *sp = [self specifierAtIndexPath:ip];
     NSString *ident = [sp propertyForKey:@"id"];
+
+    // B7 通用兜底：右侧文字一律不截断，宽度不够就缩字号（网关/端口/版本/备份等所有行）
+    UILabel *dtl = cell.detailTextLabel;
+    if (dtl) {
+        dtl.lineBreakMode = NSLineBreakByClipping;
+        dtl.adjustsFontSizeToFitWidth = YES;
+        dtl.minimumScaleFactor = 0.7;
+        dtl.numberOfLines = 1;
+    }
+
     if ([ident isEqualToString:@"restartRow"]) {
         UIButton *b = (UIButton *)[cell.contentView viewWithTag:9001];
         if (!b) {
@@ -1887,6 +1945,17 @@ static NSRegularExpression *MPTimeRegex(void) {
     [super viewWillAppear:animated];
     if (!self.didInitialLoad) {
         self.didInitialLoad = YES;
+        // 先用上次落盘的累计统计占位，避免首帧只显示「统计中···」导致宽度跳变
+        if (!self.totalCache) {
+            NSData *d = [NSData dataWithContentsOfFile:TOTAL_CACHE_FILE];
+            if (d) {
+                id o = [NSJSONSerialization JSONObjectWithData:d options:0 error:NULL];
+                if ([o isKindOfClass:[NSDictionary class]]) {
+                    self.totalCache = o;
+                    self.totalAt = [[NSDate date] timeIntervalSince1970];
+                }
+            }
+        }
         [self reloadSpecifiers];
     }
     self.lastServiceLine = nil;

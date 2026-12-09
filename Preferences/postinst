@@ -1,0 +1,12 @@
+#!/bin/sh
+# prefs 包只负责面板 bundle 本体。
+# 引擎二进制、LaunchDaemon plist、运行时脚本（proxy.py / shim.mjs /
+# magpie-add.mjs）全部由 com.ikingrepo.magpie.engine 提供 —— 此处不复制、
+# 不拉起守护、不建数据目录，避免与 engine 的 postinst 重复与抢端口。
+# 注意：不写 set -e，dpkg postinst 非零退出会留下 half-configured 状态。
+
+# 让设置 App 重新加载面板 bundle（旧 bundle 已被 dpkg 覆盖）
+killall -9 Preferences 2>/dev/null || true
+
+echo "Magpie 设置面板安装完成（引擎由 com.ikingrepo.magpie.engine 提供）"
+exit 0

@@ -509,6 +509,9 @@ static NSRegularExpression *MPTimeRegex(void) {
 @property (nonatomic, strong) NSTimer *heartbeatTimer;
 @property (nonatomic, strong) NSDictionary *statsCache;
 @property (nonatomic, assign) NSTimeInterval statsAt;
+@property (nonatomic, assign) NSTimeInterval usageMtime;
+@property (nonatomic, assign) unsigned long long usageSize;
+@property (nonatomic, assign) BOOL statsReloading;
 @property (nonatomic, assign) NSTimeInterval deadSince;
 @property (nonatomic, assign) int healAttempts;
 @property (nonatomic, assign) NSTimeInterval lastHealAt;
@@ -533,6 +536,8 @@ static NSRegularExpression *MPTimeRegex(void) {
 - (void)appWillEnterForeground:(NSNotification *)n;
 - (void)appDidBecomeActive:(NSNotification *)n;
 - (NSDictionary *)usageStats;
+- (NSDictionary *)parseTodayStats;
+- (void)checkUsageFileChanged;
 - (id)requestText:(PSSpecifier *)spec;
 - (id)totalText:(PSSpecifier *)spec;
 - (id)versionText:(PSSpecifier *)spec;
@@ -766,7 +771,10 @@ static NSRegularExpression *MPTimeRegex(void) {
     }
     NSDateFormatter *df = [[NSDateFormatter alloc] init];
     df.dateFormat = @"HH:mm:ss";
-    right.text = [NSString stringWithFormat:@"更新于 %@", [df stringFromDate:[NSDate date]]];
+    NSString *stamp = self.statsAt > 0
+        ? [df stringFromDate:[NSDate dateWithTimeIntervalSince1970:self.statsAt]]
+        : @"等待解析";
+    right.text = [NSString stringWithFormat:@"数据 %@", stamp];
     right.font = left.font;
     // 与下方 cell 内容区右边界对齐：卡片 16pt 外边距 + 16pt 内边距 = 32pt
     CGFloat inset = 32.0;
@@ -854,6 +862,9 @@ static NSRegularExpression *MPTimeRegex(void) {
         if (wself.statsTick % 2 == 0) {            // 0.5s × 2 = 1s
             [wself refreshStatsHeader];
         }
+        if (wself.statsTick % 10 == 0) {           // 0.5s × 10 = 5s
+            [wself checkUsageFileChanged];
+        }
         if (wself.statsTick % 30 == 0) {           // 0.5s × 30 = 15s
             PSSpecifier *u = [wself specifierWithID:@"usageRow"];
             PSSpecifier *p = [wself specifierWithID:@"providerRow"];
@@ -868,10 +879,7 @@ static NSRegularExpression *MPTimeRegex(void) {
 #pragma mark 统计
 
 // 读 usage.jsonl，只统计今天；20 秒缓存，避免每秒心跳反复解析大文件
-- (NSDictionary *)usageStats {
-    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
-    if (self.statsCache && now - self.statsAt < 20) return self.statsCache;
-
+- (NSDictionary *)parseTodayStats {
     long req = 0, inTok = 0, outTok = 0, err = 0;
     NSMutableDictionary *perProvider = [NSMutableDictionary dictionary];
     NSMutableDictionary *perModel = [NSMutableDictionary dictionary];
@@ -929,11 +937,46 @@ static NSRegularExpression *MPTimeRegex(void) {
     // 读不到配置（权限被重置等）时，用今日出现过的供应商数量兜底，避免显示 0 个
     if (providerCount == 0 && perProvider.count > 0) providerCount = perProvider.count;
 
-    self.statsCache = @{ @"req": @(req), @"in": @(inTok), @"out": @(outTok), @"err": @(err),
-                         @"providers": perProvider, @"models": perModel,
-                         @"providerCount": @(providerCount) };
+    return @{ @"req": @(req), @"in": @(inTok), @"out": @(outTok), @"err": @(err),
+              @"providers": perProvider, @"models": perModel,
+              @"providerCount": @(providerCount) };
+}
+
+- (NSDictionary *)usageStats {
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    if (self.statsCache && now - self.statsAt < 20) return self.statsCache;
+    NSDictionary *st = [self parseTodayStats];
+    self.statsCache = st;
     self.statsAt = now;
-    return self.statsCache;
+    return st;
+}
+
+- (void)checkUsageFileChanged {
+    NSDictionary *attrs = [[NSFileManager defaultManager]
+                           attributesOfItemAtPath:USAGE_FILE error:NULL];
+    if (!attrs) return;
+    NSTimeInterval mt = [attrs[NSFileModificationDate] timeIntervalSince1970];
+    unsigned long long sz = [attrs[NSFileSize] unsignedLongLongValue];
+    if (mt == self.usageMtime && sz == self.usageSize) return;   // 文件没变，数据就是旧的
+    self.usageMtime = mt;
+    self.usageSize = sz;
+    if (self.statsReloading) return;
+    self.statsReloading = YES;
+
+    __weak typeof(self) wself = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSDictionary *st = [wself parseTodayStats];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            wself.statsCache = st;
+            wself.statsAt = [[NSDate date] timeIntervalSince1970];   // 真实解析完成时刻
+            wself.statsReloading = NO;
+            for (NSString *ident in @[@"reqRow", @"usageRow", @"providerRow"]) {
+                PSSpecifier *sp = [wself specifierWithID:ident];
+                if (sp) [wself reloadSpecifier:sp];
+            }
+            [wself refreshStatsHeader];
+        });
+    });
 }
 
 - (NSString *)humanTokens:(long)v {

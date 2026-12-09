@@ -1,0 +1,14 @@
+#!/bin/sh
+JB=/var/jb
+M=/var/mobile/Library/Magpie
+LABEL=com.ikingrepo.magpie
+
+LC="$JB/bin/launchctl"
+[ -x "$LC" ] || LC=launchctl
+"$LC" bootout system/$LABEL 2>/dev/null || true
+"$LC" bootout user/501/$LABEL 2>/dev/null || true
+killall magpie 2>/dev/null || true
+pkill -f proxy.py 2>/dev/null || true
+
+echo "Magpie 守护进程已停止，用户数据已保留"
+exit 0

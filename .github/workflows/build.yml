@@ -1,5 +1,7 @@
 name: build
 
+# 只允许手动触发。之前用 push 触发，一次推送多个文件就会产生多个 run，
+# 白白消耗 macOS runner 队列（容量本来就紧张），所以彻底关掉 push。
 on:
   workflow_dispatch:
     inputs:
@@ -11,8 +13,6 @@ on:
         options:
           - iphoneos-arm64e
           - iphoneos-arm64
-  push:
-    branches: [ main ]
 
 jobs:
   build:

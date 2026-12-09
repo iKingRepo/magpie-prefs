@@ -891,7 +891,7 @@ static NSRegularExpression *MPTimeRegex(void) {
                 [wself performRestore:path];
             }];
         }]];
-        [vc presentViewController:ac animated:YES completion:nil];
+        [svc presentViewController:ac animated:YES completion:nil];
     };
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
     [self presentViewController:nav animated:YES completion:nil];

@@ -750,6 +750,73 @@ static NSRegularExpression *MPTimeRegex(void) {
     l.attributedText = as;
 }
 
+- (void)dyeStatsCell:(UITableViewCell *)cell ident:(NSString *)ident {
+    UIFont *mono = [UIFont monospacedDigitSystemFontOfSize:15.0 weight:UIFontWeightRegular];
+    NSString *txt = nil;
+    UIColor *color = [UIColor labelColor];
+    NSRange accent = NSMakeRange(NSNotFound, 0);
+
+    if ([ident isEqualToString:@"reqRow"]) {
+        txt = [self requestText:nil];
+        NSRange r = [txt rangeOfString:@"失败"];
+        if (r.location != NSNotFound) {
+            accent = NSMakeRange(r.location, txt.length - r.location);
+        } else {
+            color = [UIColor systemGreenColor];
+        }
+    } else if ([ident isEqualToString:@"usageRow"]) {
+        txt = [self usageText:nil];
+    } else if ([ident isEqualToString:@"totalRow"]) {
+        txt = [self totalText:nil];
+        color = [UIColor secondaryLabelColor];
+    } else if ([ident isEqualToString:@"providerRow"]) {
+        txt = [self providersText:nil];
+        NSDictionary *st = [self usageStats];
+        NSInteger cnt = [st[@"providerCount"] integerValue];
+        NSDictionary *prov = st[@"providers"];
+        NSInteger active = 0;
+        for (NSString *k in prov) {
+            if ([prov[k][@"req"] longValue] > 0) active++;
+        }
+        color = (cnt > 0 && active >= cnt) ? [UIColor systemGreenColor]
+                                           : [UIColor systemOrangeColor];
+        if (cnt == 0) color = [UIColor secondaryLabelColor];
+    }
+    if (!txt) return;
+
+    NSMutableAttributedString *as = [[NSMutableAttributedString alloc] initWithString:txt];
+    [as addAttribute:NSFontAttributeName value:mono range:NSMakeRange(0, txt.length)];
+    [as addAttribute:NSForegroundColorAttributeName value:color range:NSMakeRange(0, txt.length)];
+    if (accent.location != NSNotFound) {
+        [as addAttribute:NSForegroundColorAttributeName
+                    value:[UIColor systemRedColor] range:accent];
+    }
+    cell.detailTextLabel.attributedText = as;
+}
+
+- (void)applyStatsColors {
+    UITableView *tv = [self findTableView:self.view];
+    if (!tv) return;
+    for (UITableViewCell *c in tv.visibleCells) {
+        NSString *lab = c.textLabel.text;
+        NSString *ident = nil;
+        if ([lab isEqualToString:@"今日请求"])      ident = @"reqRow";
+        else if ([lab isEqualToString:@"今日用量"])  ident = @"usageRow";
+        else if ([lab isEqualToString:@"累计统计"])  ident = @"totalRow";
+        else if ([lab isEqualToString:@"供应商数"])  ident = @"providerRow";
+        if (ident) [self dyeStatsCell:c ident:ident];
+    }
+}
+
+- (NSString *)dataAgeText {
+    if (self.statsAt <= 0) return @"等待解析";
+    long age = (long)([[NSDate date] timeIntervalSince1970] - self.statsAt);
+    if (age < 2)  return @"刚刚";
+    if (age < 60) return [NSString stringWithFormat:@"%ld 秒前", age];
+    if (age < 3600) return [NSString stringWithFormat:@"%ld 分前", age / 60];
+    return [NSString stringWithFormat:@"%ld 小时前", age / 3600];
+}
+
 - (void)applyStatsHeaderToView:(UIView *)view {
     UILabel *left = [self firstLabelIn:view];
     if (!left) return;
@@ -769,12 +836,9 @@ static NSRegularExpression *MPTimeRegex(void) {
         right.numberOfLines = 1;
         [view addSubview:right];
     }
-    NSDateFormatter *df = [[NSDateFormatter alloc] init];
-    df.dateFormat = @"HH:mm:ss";
-    NSString *stamp = self.statsAt > 0
-        ? [df stringFromDate:[NSDate dateWithTimeIntervalSince1970:self.statsAt]]
-        : @"等待解析";
-    right.text = [NSString stringWithFormat:@"数据 %@", stamp];
+    NSString *age = [self dataAgeText];
+    NSString *newText = [NSString stringWithFormat:@"更新于 %@", age];
+    if (![right.text isEqualToString:newText]) right.text = newText;   // 相同就不重绘，减少闪动
     right.font = left.font;
     // 与下方 cell 内容区右边界对齐：卡片 16pt 外边距 + 16pt 内边距 = 32pt
     CGFloat inset = 32.0;
@@ -864,6 +928,7 @@ static NSRegularExpression *MPTimeRegex(void) {
         }
         if (wself.statsTick % 10 == 0) {           // 0.5s × 10 = 5s
             [wself checkUsageFileChanged];
+            [wself applyStatsColors];              // 兜底：颜色被重置时补回来
         }
         if (wself.statsTick % 30 == 0) {           // 0.5s × 30 = 15s
             PSSpecifier *u = [wself specifierWithID:@"usageRow"];
@@ -974,6 +1039,10 @@ static NSRegularExpression *MPTimeRegex(void) {
                 PSSpecifier *sp = [wself specifierWithID:ident];
                 if (sp) [wself reloadSpecifier:sp];
             }
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                [wself applyStatsColors];      // reload 后 cell 可能重置文本，补一次染色
+            });
             [wself refreshStatsHeader];
         });
     });
@@ -1766,60 +1835,7 @@ static NSRegularExpression *MPTimeRegex(void) {
     }
     if ([ident isEqualToString:@"reqRow"] || [ident isEqualToString:@"usageRow"]
         || [ident isEqualToString:@"totalRow"] || [ident isEqualToString:@"providerRow"]) {
-        // 等宽数字：刷新时数值宽度不跳，视觉更稳
-        UIFont *mono = [UIFont monospacedDigitSystemFontOfSize:15.0
-                                                         weight:UIFontWeightRegular];
-        cell.detailTextLabel.font = mono;
-    }
-    if ([ident isEqualToString:@"reqRow"]) {
-        // 失败红，全部成功绿
-        NSString *txt = [self requestText:nil];
-        UIFont *mono = [UIFont monospacedDigitSystemFontOfSize:15.0 weight:UIFontWeightRegular];
-        NSMutableAttributedString *as = [[NSMutableAttributedString alloc] initWithString:txt];
-        [as addAttribute:NSFontAttributeName value:mono range:NSMakeRange(0, txt.length)];
-        NSRange r = [txt rangeOfString:@"失败"];
-        if (r.location != NSNotFound) {
-            [as addAttribute:NSForegroundColorAttributeName
-                        value:[UIColor systemRedColor]
-                        range:NSMakeRange(r.location, txt.length - r.location)];
-        } else {
-            [as addAttribute:NSForegroundColorAttributeName
-                        value:[UIColor systemGreenColor]
-                        range:NSMakeRange(0, txt.length)];
-        }
-        cell.detailTextLabel.attributedText = as;
-    }
-    if ([ident isEqualToString:@"totalRow"]) {
-        // 历史数据退到次级色（用 attributed，textColor 会被 PSStaticTextCell 重置）
-        NSString *txt = [self totalText:nil];
-        UIFont *mono = [UIFont monospacedDigitSystemFontOfSize:15.0 weight:UIFontWeightRegular];
-        NSMutableAttributedString *as = [[NSMutableAttributedString alloc] initWithString:txt];
-        [as addAttribute:NSFontAttributeName value:mono range:NSMakeRange(0, txt.length)];
-        [as addAttribute:NSForegroundColorAttributeName value:[UIColor secondaryLabelColor]
-                     range:NSMakeRange(0, txt.length)];
-        cell.detailTextLabel.attributedText = as;
-    }
-    if ([ident isEqualToString:@"providerRow"]) {
-        NSDictionary *st = [self usageStats];
-        NSInteger cnt = [st[@"providerCount"] integerValue];
-        NSDictionary *prov = st[@"providers"];
-        NSInteger active = 0;
-        for (NSString *k in prov) {
-            if ([prov[k][@"req"] longValue] > 0) active++;
-        }
-        UIColor *c = (cnt > 0 && active >= cnt) ? [UIColor systemGreenColor]
-                                                : [UIColor systemOrangeColor];
-        if (cnt == 0) c = [UIColor secondaryLabelColor];
-        NSString *txt = [self providersText:nil];
-        UIFont *mono = [UIFont monospacedDigitSystemFontOfSize:15.0 weight:UIFontWeightRegular];
-        NSMutableAttributedString *as = [[NSMutableAttributedString alloc] initWithString:txt];
-        [as addAttribute:NSFontAttributeName value:mono range:NSMakeRange(0, txt.length)];
-        [as addAttribute:NSForegroundColorAttributeName value:c
-                     range:NSMakeRange(0, txt.length)];
-        cell.detailTextLabel.attributedText = as;
-    }
-    if ([ident isEqualToString:@"usageRow"] || [ident isEqualToString:@"providerRow"]
-        || [ident isEqualToString:@"reqRow"]) {
+        [self dyeStatsCell:cell ident:ident];
         cell.userInteractionEnabled = YES;
         cell.contentView.userInteractionEnabled = YES;
         UIButton *hit = (UIButton *)[cell.contentView viewWithTag:9002];
@@ -1830,7 +1846,7 @@ static NSRegularExpression *MPTimeRegex(void) {
             [hit addTarget:self action:@selector(statsHitTapped:) forControlEvents:UIControlEventTouchUpInside];
             [cell.contentView addSubview:hit];
         }
-        hit.accessibilityLabel = ident;      // 复用 cell 时同步当前行身份
+        hit.accessibilityLabel = ident;
         hit.frame = cell.contentView.bounds;
         hit.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [cell.contentView bringSubviewToFront:hit];

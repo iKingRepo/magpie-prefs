@@ -338,6 +338,10 @@ static NSRegularExpression *MPTimeRegex(void) {
 @property (nonatomic, strong) NSTimer *heartbeatTimer;
 @end
 
+@interface MagpieRootListController ()
+- (void)applyServiceLineToSpecifier;
+@end
+
 @implementation MagpieRootListController
 
 #pragma mark 数据
@@ -383,8 +387,20 @@ static NSRegularExpression *MPTimeRegex(void) {
         cached = [self loadSpecifiersFromPlistName:@"Root" target:self];
         @try { [self setValue:cached forKey:@"_specifiers"]; } @catch (__unused NSException *e) {}
     }
+    [self applyServiceLineToSpecifier];   // 表头一出生就是完整文案，避免先显示 plist 里的「服务」
     [self syncRestartButton];
     return cached;
+}
+
+// 只更新 specifier 的 label，不碰视图
+- (void)applyServiceLineToSpecifier {
+    for (PSSpecifier *sp in [self cachedSpecs]) {
+        NSString *i = [sp propertyForKey:@"id"];
+        if (i && [i isEqualToString:@"serviceGroup"]) {
+            [sp setProperty:[self serviceLine] forKey:@"label"];
+            return;
+        }
+    }
 }
 
 - (NSArray *)cachedSpecs {
@@ -468,10 +484,8 @@ static NSRegularExpression *MPTimeRegex(void) {
 }
 
 - (void)refreshServiceGroup {
-    PSSpecifier *sp = [self specifierWithID:@"serviceGroup"];
-    if (!sp) return;
     NSString *line = [self serviceLine];
-    [sp setProperty:line forKey:@"label"];
+    [self applyServiceLineToSpecifier];
 
     UITableView *tv = [self findTableView:self.view];
     if (!tv) return;

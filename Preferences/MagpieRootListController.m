@@ -887,9 +887,9 @@ static NSRegularExpression *MPTimeRegex(void) {
 - (NSString *)pluginVersionText:(PSSpecifier *)__unused spec {
     // 这是 MagpiePrefs 设置插件自身的版本，不是 Node 插件
     NSBundle *b = [NSBundle bundleForClass:[self class]];
-    NSString *v = [b objectForKey:@"CFBundleShortVersionString"];
+    NSString *v = [b objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
     if (![v isKindOfClass:[NSString class]] || !v.length)
-        v = [b objectForKey:@"CFBundleVersion"] ?: @"1.0";
+        v = [b objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"1.0";
     return v;
 }
 

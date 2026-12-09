@@ -1,54 +1,12 @@
 #!/bin/sh
-set -e
+# prefs 包只负责面板 bundle 本体。
+# 引擎二进制、LaunchDaemon plist、运行时脚本（proxy.py / shim.mjs /
+# magpie-add.mjs）全部由 com.ikingrepo.magpie.engine 提供 —— 此处不复制、
+# 不拉起守护、不建数据目录，避免与 engine 的 postinst 重复与抢端口。
+# 注意：不写 set -e，dpkg postinst 非零退出会留下 half-configured 状态。
 
-JB=/var/jb
-DATA="$JB/usr/share/magpie"
-M=/var/mobile/Library/Magpie
-LABEL=com.ikingrepo.magpie
+# 让设置 App 重新加载面板 bundle（旧 bundle 已被 dpkg 覆盖）
+killall -9 Preferences 2>/dev/null || true
 
-echo "Magpie 设置面板 - 正在部署..."
-
-# 1. 数据目录
-mkdir -p "$M/bin" "$M/etc" "$M/logs" "$M/plugins-src" "$M/node_modules" 2>/dev/null || true
-mkdir -p "$M/.config/magpie" 2>/dev/null || true
-chown -R root:mobile "$M" 2>/dev/null || true
-chmod 775 "$M" "$M/.config" "$M/.config/magpie" 2>/dev/null || true
-
-# 2. 运行时脚本（从包内复制到数据目录，magpie-start 不硬编码包内路径）
-for F in proxy.py shim.mjs magpie-add.mjs; do
-    if [ -f "$DATA/etc/$F" ]; then
-        cp -f "$DATA/etc/$F" "$M/etc/$F" 2>/dev/null || true
-        chmod 644 "$M/etc/$F" 2>/dev/null || true
-        chown root:mobile "$M/etc/$F" 2>/dev/null || true
-    fi
-done
-
-# 3. 开关
-[ -f "$M/enabled" ] || echo 1 > "$M/enabled" 2>/dev/null || true
-chmod 666 "$M/enabled" 2>/dev/null || true
-
-# 4. 清掉旧 label 的守护进程（从 com.yetone.magpie 迁移）
-LC="$JB/bin/launchctl"
-[ -x "$LC" ] || LC=launchctl
-"$LC" bootout system/com.yetone.magpie 2>/dev/null || true
-"$LC" bootout user/501/com.yetone.magpie 2>/dev/null || true
-killall magpie 2>/dev/null || true
-pkill -f proxy.py 2>/dev/null || true
-sleep 1
-
-# 5. 拉起新守护进程
-PLIST="$JB/Library/LaunchDaemons/$LABEL.plist"
-[ -f "$PLIST" ] || PLIST="/Library/LaunchDaemons/$LABEL.plist"
-if [ -f "$PLIST" ]; then
-    chmod 644 "$PLIST" 2>/dev/null || true
-    if "$LC" load -w "$PLIST" 2>/dev/null; then
-        echo "守护进程已拉起"
-    else
-        echo "自动拉起失败，重启设备或手动: launchctl load -w $PLIST"
-    fi
-else
-    echo "未找到守护进程配置 $PLIST"
-fi
-
-echo "Magpie 设置面板安装完成"
+echo "Magpie 设置面板安装完成（引擎由 com.ikingrepo.magpie.engine 提供）"
 exit 0

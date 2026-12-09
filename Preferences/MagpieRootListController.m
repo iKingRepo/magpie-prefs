@@ -370,8 +370,10 @@ static NSRegularExpression *MPTimeRegex(void) {
     [tv deselectRowAtIndexPath:ip animated:YES];
     NSArray *scopes = @[@"main", @"plugins", @"full"];
     NSString *scope = scopes[ip.row];
-    [self dismissViewControllerAnimated:YES completion:nil];
-    if (self.onScope) self.onScope(scope);
+    __weak typeof(self) wself = self;
+    [self dismissViewControllerAnimated:YES completion:^{
+        if (wself.onScope) wself.onScope(scope);
+    }];
 }
 
 @end
@@ -404,7 +406,8 @@ static NSRegularExpression *MPTimeRegex(void) {
     [super viewDidLoad];
     self.fm = [NSFileManager defaultManager];
     self.paths = [[MPBackupListViewController scanBackups] mutableCopy] ?: [NSMutableArray array];
-    self.title = self.modeTitle ?: @"备份";
+    self.title = [NSString stringWithFormat:@"%@（%lu）", self.modeTitle ?: @"备份",
+                  (unsigned long)self.paths.count];
     self.tableView = [[UITableView alloc] initWithFrame:self.view.bounds style:UITableViewStyleInsetGrouped];
     self.tableView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     self.tableView.delegate = self;
@@ -469,6 +472,8 @@ static NSRegularExpression *MPTimeRegex(void) {
         BOOL ok = [wself.fm removeItemAtPath:p error:NULL];
         if (ok) [wself.paths removeObjectAtIndex:ip.row];
         [tv deleteRowsAtIndexPaths:@[ip] withRowAnimation:UITableViewRowAnimationAutomatic];
+        wself.title = [NSString stringWithFormat:@"%@（%lu）", wself.modeTitle ?: @"备份",
+                       (unsigned long)wself.paths.count];
         done(ok);
     }];
     return [UISwipeActionsConfiguration configurationWithActions:@[del]];
@@ -646,16 +651,10 @@ static NSRegularExpression *MPTimeRegex(void) {
 
     NSDictionary *st = [self statusDict];
     long pid   = [st[@"pid"] longValue];
-    long ts    = [st[@"ts"] longValue];
     long since = [st[@"since"] longValue];
-    long age   = ts > 0 ? (long)([[NSDate date] timeIntervalSince1970] - ts) : -1;
 
     NSMutableString *s = [NSMutableString stringWithFormat:@"服务：%@", cn];
     if (pid > 0) [s appendFormat:@"  PID: %ld", pid];
-
-    // 心跳阈值化：10 秒内静默，10~30 报延迟，>30 报丢失
-    if (age > 30)      [s appendFormat:@"  · 心跳丢失 %ld秒", age];
-    else if (age > 10) [s appendFormat:@"  · 心跳延迟 %ld秒", age];
 
     // 运行时长：到哪一级才显示哪一级（秒 → 分秒 → 时分秒 → 天时分）
     if (since > 0) {
@@ -921,6 +920,13 @@ static NSRegularExpression *MPTimeRegex(void) {
     UIAlertController *busy = [UIAlertController alertControllerWithTitle:@"正在备份"
                                                                  message:@"请稍候…"
                                                           preferredStyle:UIAlertControllerStyleAlert];
+    // 若上一个转场还没结束，稍后再弹，避免 "presentation in progress" 卡死
+    if (self.presentedViewController != nil) {
+        __weak typeof(self) wself2 = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ [wself2 performBackupWithScope:scope]; });
+        return;
+    }
     [self presentViewController:busy animated:YES completion:nil];
 
     __weak typeof(self) wself = self;
@@ -1250,11 +1256,6 @@ static NSRegularExpression *MPTimeRegex(void) {
         }
         b.enabled = ![self isRestarting];
         b.alpha = b.enabled ? 1.0 : 0.45;
-    }
-    if ([ident isEqualToString:@"restoreRow"] || [ident isEqualToString:@"exportRow"]) {
-        NSUInteger n = [MPBackupListViewController scanBackups].count;
-        NSString *base = [ident isEqualToString:@"restoreRow"] ? @"恢复备份" : @"导出备份";
-        cell.textLabel.text = [NSString stringWithFormat:@"%@（%lu）", base, (unsigned long)n];
     }
     if ([ident isEqualToString:@"usageRow"] || [ident isEqualToString:@"providerRow"]) {
         cell.userInteractionEnabled = YES;

@@ -15,6 +15,8 @@
 #define MAX_LINES     600
 #define USAGE_FILE    @"/var/mobile/Library/Magpie/.config/magpie/usage.jsonl"
 #define PROVIDERS_FILE @"/var/mobile/Library/Magpie/.config/magpie/providers.json"
+#define CONF_DIR      @"/var/mobile/Library/Magpie/.config/magpie"
+#define BACKUP_DIR    @"/var/mobile/Library/Magpie/backups"
 
 #pragma mark - 日志查看器
 
@@ -359,6 +361,17 @@ static NSRegularExpression *MPTimeRegex(void) {
 - (void)showProviderDetail;
 - (void)autoHealTick;
 - (void)statsHitTapped:(UIButton *)sender;
+- (void)backupNow:(PSSpecifier *)spec;
+- (void)restoreBackup:(PSSpecifier *)spec;
+- (void)exportBackup:(PSSpecifier *)spec;
+- (void)writeFlag:(NSString *)v;
+- (NSArray<NSString *> *)backupBlacklist;
+- (NSArray<NSString *> *)backupPaths;
+- (void)trimBackups;
+- (void)performRestore:(NSString *)path;
+- (void)waitStoppedThenRestore:(NSDictionary *)files tries:(int)n;
+- (void)applyBackupFiles:(NSDictionary *)files;
+- (id)backupCountText:(PSSpecifier *)spec;
 @end
 
 @implementation MagpieRootListController
@@ -677,6 +690,170 @@ static NSRegularExpression *MPTimeRegex(void) {
                                                         preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:ac animated:YES completion:nil];
+}
+
+#pragma mark 备份
+
+- (NSArray<NSString *> *)backupBlacklist {
+    // 体积大、纯缓存、可再生的不进备份
+    return @[@"icons", @"routing", @"plugin-providers.json", @"plugin-icons.json",
+             @"usage.jsonl", @"auto-backups"];
+}
+
+- (void)backupNow:(PSSpecifier *)__unused spec {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm createDirectoryAtPath:BACKUP_DIR withIntermediateDirectories:YES
+                   attributes:@{NSFilePosixPermissions: @0755} error:NULL];
+
+    NSMutableDictionary *files = [NSMutableDictionary dictionary];
+    NSArray *names = [fm contentsOfDirectoryAtPath:CONF_DIR error:NULL] ?: @[];
+    NSArray *block = [self backupBlacklist];
+    for (NSString *n in names) {
+        if ([block containsObject:n]) continue;
+        if ([n hasSuffix:@".lock"] || [n hasSuffix:@".tmp"]) continue;
+        NSString *full = [CONF_DIR stringByAppendingPathComponent:n];
+        BOOL isDir = NO;
+        if (![fm fileExistsAtPath:full isDirectory:&isDir] || isDir) continue;
+        NSData *d = [NSData dataWithContentsOfFile:full];
+        if (!d.length) continue;
+        files[n] = [d base64EncodedStringWithOptions:0];
+    }
+
+    NSDateFormatter *df = [[NSDateFormatter alloc] init];
+    df.dateFormat = @"yyyyMMdd-HHmmss";
+    NSString *stamp = [df stringFromDate:[NSDate date]];
+    NSISO8601DateFormatter *iso = [[NSISO8601DateFormatter alloc] init];
+
+    NSDictionary *payload = @{ @"created": [iso stringFromDate:[NSDate date]] ?: @"",
+                               @"fileCount": @(files.count),
+                               @"files": files };
+    NSData *json = [NSJSONSerialization dataWithJSONObject:payload options:0 error:NULL];
+    NSString *path = [BACKUP_DIR stringByAppendingPathComponent:
+                      [NSString stringWithFormat:@"backup-%@.json", stamp]];
+    if (!json || ![json writeToFile:path atomically:YES]) {
+        [self flashMessage:@"备份失败"];
+        return;
+    }
+    [self trimBackups];
+    [self flashMessage:[NSString stringWithFormat:@"已备份 %lu 个文件",
+                        (unsigned long)files.count]];
+    PSSpecifier *bs = [self specifierWithID:@"backupCountRow"];
+    if (bs) [self reloadSpecifier:bs];
+}
+
+- (NSArray<NSString *> *)backupPaths {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSArray *names = [fm contentsOfDirectoryAtPath:BACKUP_DIR error:NULL] ?: @[];
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSString *n in names) {
+        if (![n hasPrefix:@"backup-"] || ![n hasSuffix:@".json"]) continue;
+        [out addObject:[BACKUP_DIR stringByAppendingPathComponent:n]];
+    }
+    [out sortUsingSelector:@selector(compare:)];
+    return [[out reverseObjectEnumerator] allObjects];   // 最新在前
+}
+
+- (void)trimBackups {
+    NSArray *paths = [self backupPaths];
+    if (paths.count <= 8) return;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSUInteger i = 8; i < paths.count; i++) [fm removeItemAtPath:paths[i] error:NULL];
+}
+
+- (void)restoreBackup:(PSSpecifier *)__unused spec {
+    NSArray *paths = [self backupPaths];
+    if (paths.count == 0) { [self flashMessage:@"还没有备份"]; return; }
+
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"选择要恢复的备份"
+                                                               message:@"恢复会先停服，完成后自动启动"
+                                                        preferredStyle:UIAlertControllerStyleActionSheet];
+    NSDateFormatter *df = [[NSDateFormatter alloc] init];
+    df.dateFormat = @"MM-dd HH:mm:ss";
+    for (NSString *p in paths) {
+        NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:p error:NULL];
+        NSDate *d = attrs[NSFileModificationDate] ?: [NSDate date];
+        NSString *title = [df stringFromDate:d];
+        [ac addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *a) { [self performRestore:p]; }]];
+    }
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    ac.popoverPresentationController.sourceView = self.view;
+    ac.popoverPresentationController.sourceRect = CGRectMake(self.view.bounds.size.width / 2,
+                                                             self.view.bounds.size.height / 2, 1, 1);
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)exportBackup:(PSSpecifier *)__unused spec {
+    NSString *latest = [self backupPaths].firstObject;
+    if (!latest) { [self flashMessage:@"还没有备份"]; return; }
+    UIActivityViewController *vc = [[UIActivityViewController alloc]
+                                    initWithActivityItems:@[[NSURL fileURLWithPath:latest]]
+                                    applicationActivities:nil];
+    vc.popoverPresentationController.sourceView = self.view;
+    vc.popoverPresentationController.sourceRect = CGRectMake(self.view.bounds.size.width / 2,
+                                                             self.view.bounds.size.height / 2, 1, 1);
+    [self presentViewController:vc animated:YES completion:nil];
+}
+
+- (void)performRestore:(NSString *)path {
+    NSData *d = [NSData dataWithContentsOfFile:path];
+    id o = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:NULL] : nil;
+    NSDictionary *files = [o isKindOfClass:[NSDictionary class]] ? o[@"files"] : nil;
+    if (![files isKindOfClass:[NSDictionary class]] || files.count == 0) {
+        [self flashMessage:@"备份文件无效"];
+        return;
+    }
+    self.pendingPhase = @"恢复中···";
+    self.lastServiceLine = nil;
+    [self refreshServiceGroup];
+    [self writeFlag:@"0"];                              // 先停服
+    [self waitStoppedThenRestore:files tries:0];
+}
+
+- (void)waitStoppedThenRestore:(NSDictionary *)files tries:(int)n {
+    NSString *ph = [self currentPhase];
+    if ([ph isEqualToString:@"stopped"] || n >= 24) {
+        [self applyBackupFiles:files];
+        return;
+    }
+    __weak typeof(self) wself = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [wself waitStoppedThenRestore:files tries:n + 1];
+    });
+}
+
+- (void)applyBackupFiles:(NSDictionary *)files {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSUInteger ok = 0;
+    for (NSString *n in files) {
+        NSString *b64 = files[n];
+        if (![b64 isKindOfClass:[NSString class]]) continue;
+        NSData *d = [[NSData alloc] initWithBase64EncodedString:b64 options:0];
+        if (!d) continue;
+        NSString *full = [CONF_DIR stringByAppendingPathComponent:n];
+        if ([d writeToFile:full atomically:YES]) {
+            [fm setAttributes:@{NSFilePosixPermissions: @0640}
+                 ofItemAtPath:full error:NULL];
+            ok++;
+        }
+    }
+    [self writeFlag:@"1"];                              // 恢复后自动启动
+    self.pendingPhase = @"启动中···";
+    self.lastServiceLine = nil;
+    [self refreshServiceGroup];
+    [self startPolling];
+    [self flashMessage:[NSString stringWithFormat:@"已恢复 %lu 个文件，正在启动",
+                        (unsigned long)ok]];
+}
+
+- (void)writeFlag:(NSString *)v {
+    [v writeToFile:FLAG_FILE atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+}
+
+- (id)backupCountText:(PSSpecifier *)__unused spec {
+    NSUInteger n = [self backupPaths].count;
+    return n ? [NSString stringWithFormat:@"%lu 份", (unsigned long)n] : @"暂无";
 }
 
 - (void)copyPanel:(PSSpecifier *)__unused spec {

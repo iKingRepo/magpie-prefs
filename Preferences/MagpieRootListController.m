@@ -876,7 +876,10 @@ static NSRegularExpression *MPTimeRegex(void) {
     MPBackupListViewController *vc = [[MPBackupListViewController alloc] init];
     vc.modeTitle = @"选择要恢复的备份";
     __weak typeof(self) wself = self;
+    __weak typeof(vc) wvc = vc;
     vc.onPick = ^(NSString *path) {
+        __strong typeof(wvc) svc = wvc;
+        if (!svc) return;
         UIAlertController *ac = [UIAlertController
             alertControllerWithTitle:@"确认恢复？"
                              message:@"会覆盖当前供应商/登录/插件配置，恢复过程自动停服再启动"
@@ -900,15 +903,16 @@ static NSRegularExpression *MPTimeRegex(void) {
 
     MPBackupListViewController *vc = [[MPBackupListViewController alloc] init];
     vc.modeTitle = @"选择要导出的备份";
-    __weak typeof(self) wself = self;
+    __weak typeof(vc) wvc = vc;
     vc.onPick = ^(NSString *path) {
+        __strong typeof(wvc) svc = wvc;
+        if (!svc) return;
         UIActivityViewController *av = [[UIActivityViewController alloc]
             initWithActivityItems:@[[NSURL fileURLWithPath:path]] applicationActivities:nil];
-        av.popoverPresentationController.sourceView = vc.view;
-        av.popoverPresentationController.sourceRect = CGRectMake(vc.view.bounds.size.width / 2,
-                                                                  vc.view.bounds.size.height / 2, 1, 1);
-        [vc presentViewController:av animated:YES completion:nil];
-        (void)wself;
+        av.popoverPresentationController.sourceView = svc.view;
+        av.popoverPresentationController.sourceRect = CGRectMake(svc.view.bounds.size.width / 2,
+                                                                  svc.view.bounds.size.height / 2, 1, 1);
+        [svc presentViewController:av animated:YES completion:nil];
     };
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
     [self presentViewController:nav animated:YES completion:nil];

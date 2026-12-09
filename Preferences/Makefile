@@ -15,16 +15,9 @@ MagpiePrefs_RESOURCE_DIRS = Resources
 include $(THEOS_MAKE_PATH)/bundle.mk
 
 internal-stage::
-	# PreLoader 入口
+	# 只保留 PreLoader 入口。
+	# LaunchDaemon plist 与运行时脚本（proxy.py / shim.mjs / magpie-add.mjs）
+	# 全部由 com.ikingrepo.magpie.engine 提供，此处不重复安装，
+	# 否则 dpkg 会报 trying to overwrite 路径冲突。
 	$(ECHO_NOTHING)mkdir -p $(THEOS_STAGING_DIR)/Library/PreferenceLoader/Preferences$(ECHO_END)
 	$(ECHO_NOTHING)cp Resources/Magpie.plist $(THEOS_STAGING_DIR)/Library/PreferenceLoader/Preferences/Magpie.plist$(ECHO_END)
-
-	# LaunchDaemon（RootHide 会自动展开 ProgramArguments[0] 的 /var/jb 路径）
-	$(ECHO_NOTHING)mkdir -p $(THEOS_STAGING_DIR)/Library/LaunchDaemons$(ECHO_END)
-	$(ECHO_NOTHING)cp Resources/com.ikingrepo.magpie.plist $(THEOS_STAGING_DIR)/Library/LaunchDaemons/com.ikingrepo.magpie.plist$(ECHO_END)
-
-	# 运行时脚本（proxy.py / shim.mjs / magpie-add.mjs）
-	$(ECHO_NOTHING)mkdir -p $(THEOS_STAGING_DIR)/usr/share/magpie/etc$(ECHO_END)
-	$(ECHO_NOTHING)cp Resources/proxy.py $(THEOS_STAGING_DIR)/usr/share/magpie/etc/proxy.py$(ECHO_END)
-	$(ECHO_NOTHING)cp Resources/shim.mjs $(THEOS_STAGING_DIR)/usr/share/magpie/etc/shim.mjs$(ECHO_END)
-	$(ECHO_NOTHING)cp Resources/magpie-add.mjs $(THEOS_STAGING_DIR)/usr/share/magpie/etc/magpie-add.mjs$(ECHO_END)

@@ -329,6 +329,97 @@ static NSRegularExpression *MPTimeRegex(void) {
 
 @end
 
+#pragma mark - 备份列表
+
+@interface MPBackupListViewController : UITableViewController
+@property (nonatomic, strong) NSMutableArray<NSString *> *paths;
+@property (nonatomic, copy) NSString *modeTitle;
+@property (nonatomic, copy) void (^onPick)(NSString *path);
+@property (nonatomic, strong) NSFileManager *fm;
+@end
+
+@implementation MPBackupListViewController
+
++ (NSArray<NSString *> *)scanBackups {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSArray *names = [fm contentsOfDirectoryAtPath:BACKUP_DIR error:NULL] ?: @[];
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSString *n in names) {
+        if (![n hasPrefix:@"backup-"] && ![n hasPrefix:@"pre-restore-"]) continue;
+        if (![n hasSuffix:@".json"]) continue;
+        [out addObject:[BACKUP_DIR stringByAppendingPathComponent:n]];
+    }
+    [out sortUsingSelector:@selector(compare:)];
+    return [[out reverseObjectEnumerator] allObjects];      // 最新在前
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.fm = [NSFileManager defaultManager];
+    self.paths = [[MPBackupListViewController scanBackups] mutableCopy] ?: [NSMutableArray array];
+    self.title = self.modeTitle ?: @"备份";
+    self.tableView = [[UITableView alloc] initWithFrame:self.view.bounds style:UITableViewStyleInsetGrouped];
+    self.tableView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.tableView.delegate = self;
+    self.tableView.dataSource = self;
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
+        initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(close)];
+}
+
+- (void)close { [self dismissViewControllerAnimated:YES completion:nil]; }
+
+- (NSInteger)tableView:(UITableView *)__unused tv numberOfRowsInSection:(NSInteger)__unused s {
+    return self.paths.count;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    static NSString *cid = @"backupCell";
+    UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:cid];
+    if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cid];
+    NSString *p = self.paths[ip.row];
+    NSDictionary *attrs = [self.fm attributesOfItemAtPath:p error:NULL];
+    NSDate *d = attrs[NSFileModificationDate] ?: [NSDate date];
+    NSDateFormatter *df = [[NSDateFormatter alloc] init];
+    df.dateFormat = @"MM-dd HH:mm:ss";
+    NSString *base = [p lastPathComponent];
+    NSString *kind = [base hasPrefix:@"pre-restore-"] ? @"恢复前快照" : @"备份";
+    c.textLabel.text = [NSString stringWithFormat:@"%@  %@", kind, [df stringFromDate:d]];
+    unsigned long long size = [attrs[NSFileSize] unsignedLongLongValue];
+    NSUInteger fc = 0;
+    NSData *jd = [NSData dataWithContentsOfFile:p];
+    id o = jd ? [NSJSONSerialization JSONObjectWithData:jd options:0 error:NULL] : nil;
+    if ([o isKindOfClass:[NSDictionary class]]) fc = [o[@"fileCount"] unsignedIntegerValue];
+    c.detailTextLabel.text = [NSString stringWithFormat:@"%lu 个文件 · %lluKB",
+                              (unsigned long)fc, size / 1024];
+    c.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+    c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    return c;
+}
+
+- (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
+    [tv deselectRowAtIndexPath:ip animated:YES];
+    NSString *p = self.paths[ip.row];
+    if (self.onPick) self.onPick(p);
+}
+
+- (UISwipeActionsConfiguration *)tableView:(UITableView *)tv
+    trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)ip {
+    __weak typeof(self) wself = self;
+    UIContextualAction *del = [UIContextualAction
+        contextualActionWithStyle:UIContextualActionStyleDestructive
+                            title:@"删除"
+                          handler:^(UIContextualAction *a, UIView *v, void (^done)(BOOL)) {
+        NSString *p = wself.paths[ip.row];
+        BOOL ok = [wself.fm removeItemAtPath:p error:NULL];
+        if (ok) [wself.paths removeObjectAtIndex:ip.row];
+        [tv deleteRowsAtIndexPaths:@[ip] withRowAnimation:UITableViewRowAnimationAutomatic];
+        done(ok);
+    }];
+    return [UISwipeActionsConfiguration configurationWithActions:@[del]];
+}
+
+@end
+
 #pragma mark - 设置面板
 
 @interface MagpieRootListController : PSListController
@@ -372,7 +463,6 @@ static NSRegularExpression *MPTimeRegex(void) {
 - (void)performRestore:(NSString *)path;
 - (void)waitStoppedThenRestore:(NSDictionary *)files tries:(int)n;
 - (void)applyBackupFiles:(NSDictionary *)files;
-- (id)backupCountText:(PSSpecifier *)spec;
 @end
 
 @implementation MagpieRootListController
@@ -780,38 +870,48 @@ static NSRegularExpression *MPTimeRegex(void) {
 }
 
 - (void)restoreBackup:(PSSpecifier *)__unused spec {
-    NSArray *paths = [self backupPaths];
+    NSArray *paths = [MPBackupListViewController scanBackups];
     if (paths.count == 0) { [self flashMessage:@"还没有备份"]; return; }
 
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"选择要恢复的备份"
-                                                               message:@"恢复会先停服，完成后自动启动"
-                                                        preferredStyle:UIAlertControllerStyleActionSheet];
-    NSDateFormatter *df = [[NSDateFormatter alloc] init];
-    df.dateFormat = @"MM-dd HH:mm:ss";
-    for (NSString *p in paths) {
-        NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:p error:NULL];
-        NSDate *d = attrs[NSFileModificationDate] ?: [NSDate date];
-        NSString *title = [df stringFromDate:d];
-        [ac addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault
-                                            handler:^(UIAlertAction *a) { [self performRestore:p]; }]];
-    }
-    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    ac.popoverPresentationController.sourceView = self.view;
-    ac.popoverPresentationController.sourceRect = CGRectMake(self.view.bounds.size.width / 2,
-                                                             self.view.bounds.size.height / 2, 1, 1);
-    [self presentViewController:ac animated:YES completion:nil];
+    MPBackupListViewController *vc = [[MPBackupListViewController alloc] init];
+    vc.modeTitle = @"选择要恢复的备份";
+    __weak typeof(self) wself = self;
+    vc.onPick = ^(NSString *path) {
+        UIAlertController *ac = [UIAlertController
+            alertControllerWithTitle:@"确认恢复？"
+                             message:@"会覆盖当前供应商/登录/插件配置，恢复过程自动停服再启动"
+                      preferredStyle:UIAlertControllerStyleAlert];
+        [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        [ac addAction:[UIAlertAction actionWithTitle:@"恢复" style:UIAlertActionStyleDestructive
+                                            handler:^(UIAlertAction *a) {
+            [wself dismissViewControllerAnimated:YES completion:^{
+                [wself performRestore:path];
+            }];
+        }]];
+        [vc presentViewController:ac animated:YES completion:nil];
+    };
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+    [self presentViewController:nav animated:YES completion:nil];
 }
 
 - (void)exportBackup:(PSSpecifier *)__unused spec {
-    NSString *latest = [self backupPaths].firstObject;
-    if (!latest) { [self flashMessage:@"还没有备份"]; return; }
-    UIActivityViewController *vc = [[UIActivityViewController alloc]
-                                    initWithActivityItems:@[[NSURL fileURLWithPath:latest]]
-                                    applicationActivities:nil];
-    vc.popoverPresentationController.sourceView = self.view;
-    vc.popoverPresentationController.sourceRect = CGRectMake(self.view.bounds.size.width / 2,
-                                                             self.view.bounds.size.height / 2, 1, 1);
-    [self presentViewController:vc animated:YES completion:nil];
+    NSArray *paths = [MPBackupListViewController scanBackups];
+    if (paths.count == 0) { [self flashMessage:@"还没有备份"]; return; }
+
+    MPBackupListViewController *vc = [[MPBackupListViewController alloc] init];
+    vc.modeTitle = @"选择要导出的备份";
+    __weak typeof(self) wself = self;
+    vc.onPick = ^(NSString *path) {
+        UIActivityViewController *av = [[UIActivityViewController alloc]
+            initWithActivityItems:@[[NSURL fileURLWithPath:path]] applicationActivities:nil];
+        av.popoverPresentationController.sourceView = vc.view;
+        av.popoverPresentationController.sourceRect = CGRectMake(vc.view.bounds.size.width / 2,
+                                                                  vc.view.bounds.size.height / 2, 1, 1);
+        [vc presentViewController:av animated:YES completion:nil];
+        (void)wself;
+    };
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+    [self presentViewController:nav animated:YES completion:nil];
 }
 
 - (void)performRestore:(NSString *)path {
@@ -874,10 +974,6 @@ static NSRegularExpression *MPTimeRegex(void) {
     [v writeToFile:FLAG_FILE atomically:YES encoding:NSUTF8StringEncoding error:NULL];
 }
 
-- (id)backupCountText:(PSSpecifier *)__unused spec {
-    NSUInteger n = [self backupPaths].count;
-    return n ? [NSString stringWithFormat:@"%lu 份", (unsigned long)n] : @"暂无";
-}
 
 - (void)copyPanel:(PSSpecifier *)__unused spec {
     [UIPasteboard generalPasteboard].string = PANEL_URL;
@@ -983,6 +1079,11 @@ static NSRegularExpression *MPTimeRegex(void) {
         b.enabled = ![self isRestarting];
         b.alpha = b.enabled ? 1.0 : 0.45;
     }
+    if ([ident isEqualToString:@"restoreRow"] || [ident isEqualToString:@"exportRow"]) {
+        NSUInteger n = [MPBackupListViewController scanBackups].count;
+        NSString *base = [ident isEqualToString:@"restoreRow"] ? @"恢复备份" : @"导出备份";
+        cell.textLabel.text = [NSString stringWithFormat:@"%@（%lu）", base, (unsigned long)n];
+    }
     if ([ident isEqualToString:@"usageRow"] || [ident isEqualToString:@"providerRow"]) {
         cell.userInteractionEnabled = YES;
         cell.contentView.userInteractionEnabled = YES;
@@ -1031,6 +1132,10 @@ static NSRegularExpression *MPTimeRegex(void) {
     self.lastServiceLine = nil;
     [self refreshServiceGroup];
     [self syncSwitchState];
+    PSSpecifier *rr = [self specifierWithID:@"restoreRow"];
+    if (rr) [self reloadSpecifier:rr];
+    PSSpecifier *er = [self specifierWithID:@"exportRow"];
+    if (er) [self reloadSpecifier:er];
     [self startPolling];
     [self startHeartbeat];
 }

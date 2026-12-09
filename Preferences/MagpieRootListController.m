@@ -352,11 +352,11 @@ static NSRegularExpression *MPTimeRegex(void) {
     static NSString *cid = @"typeCell";
     UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:cid];
     if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cid];
-    NSArray *titles = @[@"主要备份", @"含插件备份", @"全量备份"];
+    NSArray *titles = @[@"主要备份", @"插件备份", @"全量备份"];
     NSArray *subs = @[
         @"配置、API key、插件登录凭据 · 约 90 KB",
-        @"主要 + 插件代码（plugins-src + node_modules） · 约 3 MB",
-        @"含插件 + 图标、路由历史、用量日志 · 约 18 MB",
+        @"主要备份 + 插件代码（plugins-src + node_modules） · 约 3 MB",
+        @"插件备份 + 图标、路由历史、用量日志 · 约 18 MB",
     ];
     c.textLabel.text = titles[ip.row];
     c.detailTextLabel.text = subs[ip.row];
@@ -438,16 +438,16 @@ static NSRegularExpression *MPTimeRegex(void) {
     NSUInteger fc = [o isKindOfClass:[NSDictionary class]] ? [o[@"fileCount"] unsignedIntegerValue] : 0;
 
     NSString *tag;
-    if ([base hasPrefix:@"pre-restore-"])      tag = @"[快照]";
-    else if ([scope isEqualToString:@"main"])  tag = @"[主要]";
-    else if ([scope isEqualToString:@"plugins"]) tag = @"[含插件]";
-    else if ([scope isEqualToString:@"full"])  tag = @"[全量]";
-    else                                        tag = @"[主要]";   // 老备份无 scope 字段
+    if ([base hasPrefix:@"pre-restore-"])      tag = @"恢复快照";
+    else if ([scope isEqualToString:@"main"])  tag = @"主要备份";
+    else if ([scope isEqualToString:@"plugins"]) tag = @"插件备份";
+    else if ([scope isEqualToString:@"full"])  tag = @"全量备份";
+    else                                        tag = @"主要备份";   // 老备份无 scope 字段
 
     UIColor *tagColor;
-    if ([tag isEqualToString:@"[主要]"])        tagColor = [UIColor systemBlueColor];
-    else if ([tag isEqualToString:@"[含插件]"])  tagColor = [UIColor systemPurpleColor];
-    else if ([tag isEqualToString:@"[全量]"])    tagColor = [UIColor systemOrangeColor];
+    if ([tag isEqualToString:@"主要备份"])        tagColor = [UIColor systemBlueColor];
+    else if ([tag isEqualToString:@"插件备份"])  tagColor = [UIColor systemPurpleColor];
+    else if ([tag isEqualToString:@"全量备份"])  tagColor = [UIColor systemOrangeColor];
     else                                        tagColor = [UIColor systemGrayColor];
 
     NSString *titleText = [NSString stringWithFormat:@"%@  %@", tag, [df stringFromDate:d]];
@@ -745,14 +745,7 @@ static NSRegularExpression *MPTimeRegex(void) {
     l.attributedText = as;
 }
 
-- (void)refreshStatsHeader {
-    UITableView *tv = [self findTableView:self.view];
-    if (!tv) return;
-    NSInteger sec = [self statsSectionIndex];
-    UIView *hv = [tv numberOfSections] > sec ? [tv headerViewForSection:sec] : nil;
-    UILabel *l = hv ? [self firstLabelIn:hv] : nil;
-    if (!l) return;
-
+- (void)applyStatsAttributed:(UILabel *)l {
     NSDateFormatter *df = [[NSDateFormatter alloc] init];
     df.dateFormat = @"HH:mm:ss";
     NSString *t = [df stringFromDate:[NSDate date]];
@@ -764,6 +757,18 @@ static NSRegularExpression *MPTimeRegex(void) {
                 range:NSMakeRange(2, full.length - 2)];
     l.attributedText = as;
     l.numberOfLines = 1;
+    l.lineBreakMode = NSLineBreakByClipping;
+}
+
+- (void)refreshStatsHeader {
+    UITableView *tv = [self findTableView:self.view];
+    if (!tv) return;
+    NSInteger sec = [self statsSectionIndex];
+    if ([tv numberOfSections] <= sec) return;
+    UIView *hv = [tv headerViewForSection:sec];
+    UILabel *l = hv ? [self firstLabelIn:hv] : nil;
+    if (!l) return;
+    [self applyStatsAttributed:l];
     CGFloat w = hv.bounds.size.width - 32.0;
     if (w > 0) l.frame = CGRectMake(16.0, l.frame.origin.y, w, l.frame.size.height);
 }
@@ -833,7 +838,7 @@ static NSRegularExpression *MPTimeRegex(void) {
         [wself refreshServiceGroup];
         [wself autoHealTick];
         wself.statsTick++;
-        if (wself.statsTick % 10 == 0) {           // 0.5s × 10 = 5s
+        if (wself.statsTick % 2 == 0) {            // 0.5s × 2 = 1s
             [wself refreshStatsHeader];
         }
         if (wself.statsTick % 30 == 0) {           // 0.5s × 30 = 15s
@@ -1728,8 +1733,14 @@ static NSRegularExpression *MPTimeRegex(void) {
         cell.detailTextLabel.attributedText = as;
     }
     if ([ident isEqualToString:@"totalRow"]) {
-        // 历史数据退到次级色
-        cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+        // 历史数据退到次级色（用 attributed，textColor 会被 PSStaticTextCell 重置）
+        NSString *txt = [self totalText:nil];
+        UIFont *mono = [UIFont monospacedDigitSystemFontOfSize:15.0 weight:UIFontWeightRegular];
+        NSMutableAttributedString *as = [[NSMutableAttributedString alloc] initWithString:txt];
+        [as addAttribute:NSFontAttributeName value:mono range:NSMakeRange(0, txt.length)];
+        [as addAttribute:NSForegroundColorAttributeName value:[UIColor secondaryLabelColor]
+                     range:NSMakeRange(0, txt.length)];
+        cell.detailTextLabel.attributedText = as;
     }
     if ([ident isEqualToString:@"providerRow"]) {
         NSDictionary *st = [self usageStats];
@@ -1742,7 +1753,13 @@ static NSRegularExpression *MPTimeRegex(void) {
         UIColor *c = (cnt > 0 && active >= cnt) ? [UIColor systemGreenColor]
                                                 : [UIColor systemOrangeColor];
         if (cnt == 0) c = [UIColor secondaryLabelColor];
-        cell.detailTextLabel.textColor = c;
+        NSString *txt = [self providersText:nil];
+        UIFont *mono = [UIFont monospacedDigitSystemFontOfSize:15.0 weight:UIFontWeightRegular];
+        NSMutableAttributedString *as = [[NSMutableAttributedString alloc] initWithString:txt];
+        [as addAttribute:NSFontAttributeName value:mono range:NSMakeRange(0, txt.length)];
+        [as addAttribute:NSForegroundColorAttributeName value:c
+                     range:NSMakeRange(0, txt.length)];
+        cell.detailTextLabel.attributedText = as;
     }
     if ([ident isEqualToString:@"usageRow"] || [ident isEqualToString:@"providerRow"]
         || [ident isEqualToString:@"reqRow"]) {
@@ -1786,7 +1803,12 @@ static NSRegularExpression *MPTimeRegex(void) {
         return;
     }
     if (section == [self statsSectionIndex]) {
-        [self refreshStatsHeader];
+        UILabel *l = [self firstLabelIn:view];
+        if (!l) return;
+        [self applyStatsAttributed:l];
+        CGFloat w = view.bounds.size.width - 32.0;
+        if (w > 0) l.frame = CGRectMake(16.0, l.frame.origin.y, w, l.frame.size.height);
+        return;
     }
 }
 

@@ -444,7 +444,22 @@ static NSRegularExpression *MPTimeRegex(void) {
     else if ([scope isEqualToString:@"full"])  tag = @"[全量]";
     else                                        tag = @"[主要]";   // 老备份无 scope 字段
 
-    c.textLabel.text = [NSString stringWithFormat:@"%@  %@", tag, [df stringFromDate:d]];
+    UIColor *tagColor;
+    if ([tag isEqualToString:@"[主要]"])        tagColor = [UIColor systemBlueColor];
+    else if ([tag isEqualToString:@"[含插件]"])  tagColor = [UIColor systemPurpleColor];
+    else if ([tag isEqualToString:@"[全量]"])    tagColor = [UIColor systemOrangeColor];
+    else                                        tagColor = [UIColor systemGrayColor];
+
+    NSString *titleText = [NSString stringWithFormat:@"%@  %@", tag, [df stringFromDate:d]];
+    NSMutableAttributedString *titleAS =
+        [[NSMutableAttributedString alloc] initWithString:titleText];
+    UIFont *baseFont = c.textLabel.font ?: [UIFont systemFontOfSize:17.0];
+    [titleAS addAttribute:NSFontAttributeName value:baseFont
+                     range:NSMakeRange(0, titleText.length)];
+    [titleAS addAttribute:NSForegroundColorAttributeName value:tagColor
+                     range:NSMakeRange(0, tag.length)];
+    c.textLabel.attributedText = titleAS;
+
     unsigned long long size = [attrs[NSFileSize] unsignedLongLongValue];
     NSString *human = size >= 1048576
         ? [NSString stringWithFormat:@"%.1f MB", size / 1048576.0]
@@ -715,6 +730,62 @@ static NSRegularExpression *MPTimeRegex(void) {
     return nil;
 }
 
+- (void)applyServiceAttributed:(UILabel *)l line:(NSString *)line {
+    NSString *full = [@"● " stringByAppendingString:line];
+    UIFont *font = l.font ?: [UIFont systemFontOfSize:13.0];
+    NSMutableAttributedString *as = [[NSMutableAttributedString alloc] initWithString:full];
+    [as addAttribute:NSFontAttributeName value:font range:NSMakeRange(0, full.length)];
+    [as addAttribute:NSForegroundColorAttributeName value:[self serviceDotColor]
+                range:NSMakeRange(0, 1)];
+    if (full.length > 2) {
+        [as addAttribute:NSForegroundColorAttributeName
+                    value:[UIColor secondaryLabelColor]
+                    range:NSMakeRange(2, full.length - 2)];
+    }
+    l.attributedText = as;
+}
+
+- (void)refreshStatsHeader {
+    UITableView *tv = [self findTableView:self.view];
+    if (!tv) return;
+    NSInteger sec = [self statsSectionIndex];
+    UIView *hv = [tv numberOfSections] > sec ? [tv headerViewForSection:sec] : nil;
+    UILabel *l = hv ? [self firstLabelIn:hv] : nil;
+    if (!l) return;
+
+    NSDateFormatter *df = [[NSDateFormatter alloc] init];
+    df.dateFormat = @"HH:mm:ss";
+    NSString *t = [df stringFromDate:[NSDate date]];
+    NSString *full = [NSString stringWithFormat:@"统计    更新于 %@", t];
+    UIFont *font = l.font ?: [UIFont systemFontOfSize:13.0];
+    NSMutableAttributedString *as = [[NSMutableAttributedString alloc] initWithString:full];
+    [as addAttribute:NSFontAttributeName value:font range:NSMakeRange(0, full.length)];
+    [as addAttribute:NSForegroundColorAttributeName value:[UIColor secondaryLabelColor]
+                range:NSMakeRange(2, full.length - 2)];
+    l.attributedText = as;
+    l.numberOfLines = 1;
+    CGFloat w = hv.bounds.size.width - 32.0;
+    if (w > 0) l.frame = CGRectMake(16.0, l.frame.origin.y, w, l.frame.size.height);
+}
+
+- (UIColor *)serviceDotColor {
+    if (self.pendingPhase) return [UIColor systemOrangeColor];
+    NSString *ph = [self currentPhase];
+    if ([ph isEqualToString:@"running"])  return [UIColor systemGreenColor];
+    if ([ph isEqualToString:@"stopped"])  return [UIColor systemRedColor];
+    return [UIColor systemOrangeColor];
+}
+
+- (NSInteger)statsSectionIndex {
+    NSInteger idx = 0;
+    for (PSSpecifier *sp in [self cachedSpecs]) {
+        if (![[sp propertyForKey:@"cell"] isEqualToString:@"PSGroupCell"]) continue;
+        if ([[sp propertyForKey:@"label"] isEqualToString:@"统计"]) return idx;
+        idx++;
+    }
+    return 1;
+}
+
 - (NSInteger)serviceSectionIndex {
     NSInteger idx = 0;
     for (PSSpecifier *sp in [self cachedSpecs]) {
@@ -746,7 +817,7 @@ static NSRegularExpression *MPTimeRegex(void) {
         return;
     }
     self.refreshRetry = 0;
-    if (![l.text isEqualToString:line]) l.text = line;
+    [self applyServiceAttributed:l line:line];
     l.numberOfLines = 1;
     l.lineBreakMode = NSLineBreakByClipping;
     CGFloat w = hv.bounds.size.width - 32.0;
@@ -762,6 +833,9 @@ static NSRegularExpression *MPTimeRegex(void) {
         [wself refreshServiceGroup];
         [wself autoHealTick];
         wself.statsTick++;
+        if (wself.statsTick % 10 == 0) {           // 0.5s × 10 = 5s
+            [wself refreshStatsHeader];
+        }
         if (wself.statsTick % 30 == 0) {           // 0.5s × 30 = 15s
             PSSpecifier *u = [wself specifierWithID:@"usageRow"];
             PSSpecifier *p = [wself specifierWithID:@"providerRow"];
@@ -1636,22 +1710,39 @@ static NSRegularExpression *MPTimeRegex(void) {
         cell.detailTextLabel.font = mono;
     }
     if ([ident isEqualToString:@"reqRow"]) {
-        // 失败部分单独标红，其余保持默认色
+        // 失败红，全部成功绿
         NSString *txt = [self requestText:nil];
+        UIFont *mono = [UIFont monospacedDigitSystemFontOfSize:15.0 weight:UIFontWeightRegular];
+        NSMutableAttributedString *as = [[NSMutableAttributedString alloc] initWithString:txt];
+        [as addAttribute:NSFontAttributeName value:mono range:NSMakeRange(0, txt.length)];
         NSRange r = [txt rangeOfString:@"失败"];
         if (r.location != NSNotFound) {
-            UIFont *mono = [UIFont monospacedDigitSystemFontOfSize:15.0
-                                                             weight:UIFontWeightRegular];
-            NSMutableAttributedString *as = [[NSMutableAttributedString alloc] initWithString:txt];
-            [as addAttribute:NSFontAttributeName value:mono
-                        range:NSMakeRange(0, txt.length)];
             [as addAttribute:NSForegroundColorAttributeName
                         value:[UIColor systemRedColor]
                         range:NSMakeRange(r.location, txt.length - r.location)];
-            cell.detailTextLabel.attributedText = as;
         } else {
-            cell.detailTextLabel.attributedText = nil;
+            [as addAttribute:NSForegroundColorAttributeName
+                        value:[UIColor systemGreenColor]
+                        range:NSMakeRange(0, txt.length)];
         }
+        cell.detailTextLabel.attributedText = as;
+    }
+    if ([ident isEqualToString:@"totalRow"]) {
+        // 历史数据退到次级色
+        cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+    }
+    if ([ident isEqualToString:@"providerRow"]) {
+        NSDictionary *st = [self usageStats];
+        NSInteger cnt = [st[@"providerCount"] integerValue];
+        NSDictionary *prov = st[@"providers"];
+        NSInteger active = 0;
+        for (NSString *k in prov) {
+            if ([prov[k][@"req"] longValue] > 0) active++;
+        }
+        UIColor *c = (cnt > 0 && active >= cnt) ? [UIColor systemGreenColor]
+                                                : [UIColor systemOrangeColor];
+        if (cnt == 0) c = [UIColor secondaryLabelColor];
+        cell.detailTextLabel.textColor = c;
     }
     if ([ident isEqualToString:@"usageRow"] || [ident isEqualToString:@"providerRow"]
         || [ident isEqualToString:@"reqRow"]) {
@@ -1684,15 +1775,19 @@ static NSRegularExpression *MPTimeRegex(void) {
 
 // header 即将上屏：这是唯一能保证「一出生就是正确文案」的时机
 - (void)tableView:(UITableView *)__unused tv willDisplayHeaderView:(UIView *)view forSection:(NSInteger)section {
-    if (section != [self serviceSectionIndex]) return;
-    UILabel *l = [self firstLabelIn:view];
-    if (!l) return;
-    NSString *line = [self serviceLine];
-    if (![l.text isEqualToString:line]) l.text = line;
-    l.numberOfLines = 1;
-    l.lineBreakMode = NSLineBreakByClipping;
-    CGFloat w = view.bounds.size.width - 32.0;
-    if (w > 0) l.frame = CGRectMake(16.0, l.frame.origin.y, w, l.frame.size.height);
+    if (section == [self serviceSectionIndex]) {
+        UILabel *l = [self firstLabelIn:view];
+        if (!l) return;
+        [self applyServiceAttributed:l line:[self serviceLine]];
+        l.numberOfLines = 1;
+        l.lineBreakMode = NSLineBreakByClipping;
+        CGFloat w = view.bounds.size.width - 32.0;
+        if (w > 0) l.frame = CGRectMake(16.0, l.frame.origin.y, w, l.frame.size.height);
+        return;
+    }
+    if (section == [self statsSectionIndex]) {
+        [self refreshStatsHeader];
+    }
 }
 
 - (void)viewWillAppear:(BOOL)animated {

@@ -4,20 +4,32 @@
 #import <time.h>
 #import <unistd.h>
 
-#define MAGPIE_ROOT   @"/var/mobile/Library/Magpie"
-#define FLAG_FILE     @"/var/mobile/Library/Magpie/enabled"
-#define RESTART_FILE  @"/var/mobile/Library/Magpie/restart"
-#define STATUS_FILE   @"/var/mobile/Library/Magpie/status.json"
-#define TZ_MARK_FILE  @"/var/mobile/Library/Magpie/etc/logs_local_since"
-#define DAEMON_LOG    @"/var/mobile/Library/Magpie/logs/daemon.log"
-#define PROXY_LOG     @"/var/mobile/Library/Magpie/logs/proxy.log"
+// RootHide 路径解析（依据 roothide/Developer interface.md）
+//   jbroot() 把 jbroot-based path 转成 rootfs-based path，供系统 API 使用。
+//   theos 编译 rootful/rootless 时该 API 自动变成空 stub，所以无根设备也安全。
+//   不写这个的话，RootHide 下 /var/mobile/Library/Magpie 在 jbroot 与 rootfs
+//   可能是两个不同目录，面板会读不到守护进程写的 status.json → 页面全空。
+#if __has_include(<roothide.h>)
+#include <roothide.h>
+#define MP_ROOT  jbroot(@"/var/mobile/Library/Magpie")
+#else
+#define MP_ROOT  @"/var/mobile/Library/Magpie"
+#endif
+
+#define MAGPIE_ROOT   MP_ROOT
+#define FLAG_FILE     [MP_ROOT stringByAppendingPathComponent:@"enabled"]
+#define RESTART_FILE  [MP_ROOT stringByAppendingPathComponent:@"restart"]
+#define STATUS_FILE   [MP_ROOT stringByAppendingPathComponent:@"status.json"]
+#define TZ_MARK_FILE  [MP_ROOT stringByAppendingPathComponent:@"etc/logs_local_since"]
+#define DAEMON_LOG    [MP_ROOT stringByAppendingPathComponent:@"logs/daemon.log"]
+#define PROXY_LOG     [MP_ROOT stringByAppendingPathComponent:@"logs/proxy.log"]
 #define PANEL_URL     @"http://127.0.0.1:3430/?k=magpieios2026key"
 #define MAX_LINES     600
-#define USAGE_FILE    @"/var/mobile/Library/Magpie/.config/magpie/usage.jsonl"
-#define PROVIDERS_FILE @"/var/mobile/Library/Magpie/.config/magpie/providers.json"
-#define CONF_DIR      @"/var/mobile/Library/Magpie/.config/magpie"
-#define BACKUP_DIR    @"/var/mobile/Library/Magpie/backups"
-#define TOTAL_CACHE_FILE @"/var/mobile/Library/Magpie/.prefs-total-cache.json"
+#define USAGE_FILE    [MP_ROOT stringByAppendingPathComponent:@".config/magpie/usage.jsonl"]
+#define PROVIDERS_FILE [MP_ROOT stringByAppendingPathComponent:@".config/magpie/providers.json"]
+#define CONF_DIR      [MP_ROOT stringByAppendingPathComponent:@".config/magpie"]
+#define BACKUP_DIR    [MP_ROOT stringByAppendingPathComponent:@"backups"]
+#define TOTAL_CACHE_FILE [MP_ROOT stringByAppendingPathComponent:@".prefs-total-cache.json"]
 
 #pragma mark - 日志查看器
 
@@ -2385,7 +2397,7 @@ static NSString *MPFmtTokens(long v) {
 - (NSString *)webKey {
     // 优先从看门狗脚本读取真实值
     NSString *script = [NSString stringWithContentsOfFile:
-                        @"/var/mobile/Library/Magpie/etc/magpie-start"
+                        [MP_ROOT stringByAppendingPathComponent:@"etc/magpie-start"]
                                                  encoding:NSUTF8StringEncoding error:NULL];
     if (script.length) {
         for (NSString *line in [script componentsSeparatedByString:@"\n"]) {

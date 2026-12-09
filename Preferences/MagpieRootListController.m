@@ -938,7 +938,6 @@ static NSRegularExpression *MPTimeRegex(void) {
                                    @"files": files };
         NSData *json = [NSJSONSerialization dataWithJSONObject:payload options:0 error:NULL];
 
-        NSError *err = nil;
         [fm createDirectoryAtPath:BACKUP_DIR withIntermediateDirectories:YES
                        attributes:@{NSFilePosixPermissions: @0755} error:NULL];
         NSString *path = [BACKUP_DIR stringByAppendingPathComponent:

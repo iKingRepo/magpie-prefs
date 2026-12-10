@@ -13,48 +13,71 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import deb_inspect as D
 
 
-# 断言 A：面板本体必须在
-REQUIRED = [
-    'var/jb/Library/PreferenceBundles/MagpiePrefs.bundle/MagpiePrefs',
-    'var/jb/Library/PreferenceBundles/MagpiePrefs.bundle/Info.plist',
-    'var/jb/Library/PreferenceLoader/Preferences/Magpie.plist',
+# 断言 A：面板本体必须在（路径用「相对安装根」书写，运行时按实际布局加前缀）
+#
+# 三种 Theos scheme 的归档布局完全不同：
+#   rootless : var/jb/Library/...        （固定 /var/jb 前缀）
+#   roothide : Library/...              （无前缀，roothide 自己就是隐根）
+#   rootful  : Library/...
+# 旧脚本硬编码 var/jb/，改用 roothide scheme 后全部断言 MISS —— 那是脚本问题不是包问题。
+REQUIRED_REL = [
+    'Library/PreferenceBundles/MagpiePrefs.bundle/MagpiePrefs',
+    'Library/PreferenceBundles/MagpiePrefs.bundle/Info.plist',
+    'Library/PreferenceLoader/Preferences/Magpie.plist',
 ]
 # 新版还必须带 Root.plist（specifiers 主体）
-REQUIRED_STRICT = REQUIRED + [
-    'var/jb/Library/PreferenceBundles/MagpiePrefs.bundle/Root.plist',
+REQUIRED_STRICT_REL = REQUIRED_REL + [
+    'Library/PreferenceBundles/MagpiePrefs.bundle/Root.plist',
 ]
 
-# engine 包必须包含的资源
-ENGINE_REQUIRED = [
-    'var/jb/Library/LaunchDaemons/com.ikingrepo.magpie.plist',
-    'var/jb/usr/share/magpie/etc/proxy.py',
-    'var/jb/usr/share/magpie/etc/shim.mjs',
-    'var/jb/usr/share/magpie/etc/magpie-add.mjs',
-    'var/jb/usr/share/magpie/etc/magpie-start',
-    'var/jb/usr/share/magpie/bin/magpie',
-    'var/jb/usr/share/magpie/bin/bunshim',
-    'var/jb/usr/share/magpie/bin/jitrun',
+# engine 包必须包含的资源（相对安装根）
+ENGINE_REQUIRED_REL = [
+    'Library/LaunchDaemons/com.ikingrepo.magpie.plist',
+    'usr/share/magpie/etc/proxy.py',
+    'usr/share/magpie/etc/shim.mjs',
+    'usr/share/magpie/etc/magpie-add.mjs',
+    'usr/share/magpie/etc/magpie-start',
+    'usr/share/magpie/bin/magpie',
+    'usr/share/magpie/bin/bunshim',
+    'usr/share/magpie/bin/jitrun',
 ]
-# engine 包不得包含面板本体
-ENGINE_FORBIDDEN = [
-    'var/jb/Library/PreferenceBundles/MagpiePrefs.bundle/MagpiePrefs',
-    'var/jb/Library/PreferenceLoader/Preferences/Magpie.plist',
+# engine 包不得包含面板本体（相对安装根）
+ENGINE_FORBIDDEN_REL = [
+    'Library/PreferenceBundles/MagpiePrefs.bundle/MagpiePrefs',
+    'Library/PreferenceLoader/Preferences/Magpie.plist',
 ]
 
-# 断言 B：不得包含引擎侧资源（归 com.ikingrepo.magpie.engine）
-FORBIDDEN = [
-    'var/jb/Library/LaunchDaemons/com.ikingrepo.magpie.plist',
-    'var/jb/usr/share/magpie/etc/proxy.py',
-    'var/jb/usr/share/magpie/etc/shim.mjs',
-    'var/jb/usr/share/magpie/etc/magpie-add.mjs',
-    'var/jb/usr/share/magpie/etc/magpie-start',
-    'var/jb/usr/share/magpie/bin/magpie',
+# 断言 B：不得包含引擎侧资源（归 com.ikingrepo.magpie.engine）（相对安装根）
+FORBIDDEN_REL = [
+    'Library/LaunchDaemons/com.ikingrepo.magpie.plist',
+    'usr/share/magpie/etc/proxy.py',
+    'usr/share/magpie/etc/shim.mjs',
+    'usr/share/magpie/etc/magpie-add.mjs',
+    'usr/share/magpie/etc/magpie-start',
+    'usr/share/magpie/bin/magpie',
     # 面板 bundle 内也不得混入引擎运行时（2026-12-10 重构门禁）
-    'var/jb/Library/PreferenceBundles/MagpiePrefs.bundle/magpie-start',
-    'var/jb/Library/PreferenceBundles/MagpiePrefs.bundle/proxy.py',
-    'var/jb/Library/PreferenceBundles/MagpiePrefs.bundle/shim.mjs',
-    'var/jb/Library/PreferenceBundles/MagpiePrefs.bundle/magpie-add.mjs',
+    'Library/PreferenceBundles/MagpiePrefs.bundle/magpie-start',
+    'Library/PreferenceBundles/MagpiePrefs.bundle/proxy.py',
+    'Library/PreferenceBundles/MagpiePrefs.bundle/shim.mjs',
+    'Library/PreferenceBundles/MagpiePrefs.bundle/magpie-add.mjs',
 ]
+
+
+def detect_layout(payload):
+    """按归档内容自动判定安装根前缀。
+
+    返回 (prefix, scheme)：
+      ('var/jb/', 'rootless')  —— 所有路径都在 var/jb 下
+      ('',        'roothide'|'rootful') —— 路径直接挂在安装根下
+    roothide 与 rootful 的归档布局一致（无前缀），区分只体现在 control/依赖上，
+    所以这里合并处理；scheme 仅用于日志说明。
+    """
+    tops = {p.split('/')[0] for p in payload if p and '/' in p}
+    if 'var' in tops:
+        # 确认确实是 var/jb 布局（有 var/jb/ 开头的成员）
+        if any(p.startswith('var/jb/') for p in payload):
+            return 'var/jb/', 'rootless'
+    return '', 'roothide'
 
 
 def payload_set(deb):
@@ -137,7 +160,18 @@ def main():
     print('size: %d bytes' % os.path.getsize(deb))
 
     payload = payload_set(deb)
+    prefix, scheme = detect_layout(payload)
     print('payload entries: %d' % len(payload))
+    print('layout: %s (prefix=%r)' % (scheme, prefix))
+
+    # 按实际布局给断言路径加前缀
+    if kind == 'engine':
+        REQUIRED = [prefix + x for x in ENGINE_REQUIRED_REL]
+        FORBIDDEN = [prefix + x for x in ENGINE_FORBIDDEN_REL]
+    else:
+        REQUIRED = [prefix + x for x in REQUIRED_REL]
+        REQUIRED_STRICT = [prefix + x for x in REQUIRED_STRICT_REL]
+        FORBIDDEN = [prefix + x for x in FORBIDDEN_REL]
 
     # --- 断言 A ---
     print('\n[断言A] 面板本体必须存在')
@@ -206,14 +240,21 @@ def main():
             print('  %s: 无 .jbroot 硬编码  OK' % s)
 
     # --- 断言 E ---
-    print('\n[断言E] 归档布局必须全部 var/jb 开头（rootless scheme）')
-    bad = [p for p in payload
-           if p and p not in ('var', 'var/jb') and not p.startswith('var/')]
-    if bad:
-        print('  非 var/ 开头: %s' % bad[:8])
-        fails.append('归档布局异常 %d 项' % len(bad))
+    # 布局必须自洽：要么全在 var/jb/ 下（rootless），要么全在安装根下（roothide/rootful）。
+    # 混着来才是异常（说明打包时两种 scheme 串了）。
+    print('\n[断言E] 归档布局自洽（%s）' % scheme)
+    if prefix:
+        bad = [p for p in payload
+               if p and p not in ('var', 'var/jb') and not p.startswith(prefix)]
+        label = 'var/jb/ 前缀'
     else:
-        print('  OK（%d 项全部在 var/ 下）' % len(payload))
+        bad = [p for p in payload if p.startswith('var/jb/')]
+        label = '无前缀'
+    if bad:
+        print('  不符合 %s 的成员: %s' % (label, bad[:8]))
+        fails.append('归档布局混杂 %d 项' % len(bad))
+    else:
+        print('  OK（%d 项布局自洽）' % len(payload))
 
     # --- 结论 ---
     print('\n' + '=' * 50)

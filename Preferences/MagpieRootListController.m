@@ -675,36 +675,7 @@ static NSRegularExpression *MPTimeRegex(void) {
     return nil;
 }
 
-// A43-1：端口探活噪音识别。
-// 实测第二台机 proxy.log 1834 B 全是同一个东西：
-//   ConnectionResetError: [Errno 54] Connection reset by peer
-//   在 socketserver.py process_request_thread → http/server.py handle_one_request
-//   的 self.rfile.readline(65537) 处抛出。
-// 含义：客户端连上 3430 后一个字节都没发就断开（nc -z / 端口扫描 / App 启动前探活）。
-// 请求根本没进来，业务零影响，但 socketserver 默认把异常打到 stderr，
-// 而 lineIsError 看到 "Exception"/"Traceback" 就标红，看着像重大故障。
-// 识别出来单独处理：折叠成一行灰色提示，不占屏幕。
-- (BOOL)isProbeNoiseLine:(NSString *)line {
-    if ([line containsString:@"ConnectionResetError"] &&
-        [line containsString:@"Connection reset by peer"]) return YES;
-    if ([line containsString:@"BrokenPipeError"] &&
-        [line containsString:@"Broken pipe"]) return YES;
-    // 这类异常堆栈的伴随行：路径与代码位置，属于同一条噪音
-    if ([line containsString:@"socketserver.py"] &&
-        ([line containsString:@"process_request_thread"] ||
-         [line containsString:@"finish_request"] ||
-         [line containsString:@"handle_one_request"])) return YES;
-    if ([line containsString:@"http/server.py"] && [line containsString:@"handle_one_request"]) return YES;
-    if ([line containsString:@"self.raw_requestline = self.rfile.readline"]) return YES;
-    if ([line containsString:@"self._sock.recv_into"]) return YES;
-    if ([line containsString:@"Exception occurred during processing of request from"]) return YES;
-    if ([line hasPrefix:@"Traceback (most recent call last)"]) return YES;
-    if ([line isEqualToString:@"----------------------------------------"]) return YES;
-    return NO;
-}
-
 - (BOOL)lineIsError:(NSString *)line {
-    if ([self isProbeNoiseLine:line]) return NO;     // A43-1：探活噪音不算错误
     return [line containsString:@"ERROR"] || [line containsString:@"FATAL"] ||
            [line containsString:@"Traceback"] || [line containsString:@"Exception"] ||
            [line containsString:@"Error:"];
@@ -781,32 +752,12 @@ static NSRegularExpression *MPTimeRegex(void) {
             attributes:@{NSFontAttributeName: [UIFont monospacedSystemFontOfSize:10 weight:0],
                          NSForegroundColorAttributeName: [UIColor tertiaryLabelColor]}]];
     }
-    // A43-2：先把「端口探活噪音」整段摘出来，只留一行汇总。
-    // 不这么做的话，proxy.log 里 2 个探活就能刷满整屏红色堆栈，
-    // 真正的业务错误反而被淹没。
-    NSUInteger noiseLines = 0;
-    NSMutableArray<NSString *> *kept = [NSMutableArray array];
-    for (NSUInteger idx = from; idx < n; idx++) {
-        NSString *line = lines[idx];
-        if (line.length == 0) continue;
-        if ([self isProbeNoiseLine:line]) { noiseLines++; continue; }
-        [kept addObject:line];
-    }
-
     // 倒序：最新在最上面
-    for (NSUInteger idx = kept.count; idx > 0; idx--) {
-        NSString *line = kept[idx - 1];
+    for (NSUInteger idx = n; idx > from; idx--) {
+        NSString *line = lines[idx - 1];
+        if (line.length == 0) continue;
         if (self.errorsOnly && ![self lineIsError:line]) continue;
         [all appendAttributedString:[self attributedLine:line]];
-    }
-
-    if (noiseLines > 0) {
-        NSString *note = [NSString stringWithFormat:
-            @"\n（已折叠 %lu 行端口探活噪音：客户端连上后未发请求即断开，"
-            @"Errno 54，业务无影响）\n", (unsigned long)noiseLines];
-        [all appendAttributedString:[[NSAttributedString alloc] initWithString:note
-            attributes:@{NSFontAttributeName: [UIFont monospacedSystemFontOfSize:10 weight:0],
-                         NSForegroundColorAttributeName: [UIColor tertiaryLabelColor]}]];
     }
     return all;
 }

@@ -1,7 +1,7 @@
 Package: com.ikingrepo.magpie.prefs
 Name: Magpie 设置面板
 Depends: firmware (>= 15.0), mobilesubstrate, preferenceloader, com.ikingrepo.magpie.engine (>= 0.1.5868)
-Version: 0.0.52
+Version: 0.0.53
 Architecture: iphoneos-arm64e
 Description: Magpie 网关的设置入口 — 启停网关、查看状态、打开面板、备份恢复。
 Maintainer: iKingRepo

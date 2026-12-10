@@ -305,7 +305,8 @@ static id MPAPIGet(NSString *path) {
     if (!key.length) { MPApiLog(@"API %@ 跳过：webKey 为空", path); return nil; }
 
     NSString *cookie = [NSString stringWithFormat:@"magpie_web_3431=%@", key];
-    NSString *body = MPSocketHTTPGet(@"127.0.0.1", 3431, path, cookie, 3.0);
+    // providers 响应约 155KB，引擎首次生成较慢，给 6 秒；usage 34KB 也一并受益。
+    NSString *body = MPSocketHTTPGet(@"127.0.0.1", 3431, path, cookie, 6.0);
     if (!body.length) { MPApiLog(@"API %@ 失败：socket 无响应（连不上/超时）", path); return nil; }
 
     id o = [NSJSONSerialization JSONObjectWithData:[body dataUsingEncoding:NSUTF8StringEncoding]

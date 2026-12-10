@@ -2123,6 +2123,7 @@ static NSString *MPFmtTokens(long v) {
     if (!raw.length) return @{@"req": @0, @"in": @0, @"out": @0, @"err": @0,
                               @"cache": @0, @"models": @{}, @"providers": @{}};
     long req = 0, inT = 0, outT = 0, err = 0, cacheRead = 0;
+    long retried = 0;      // A37-3：与今日口径一致，两次统计不打架
     NSMutableDictionary *perModel = [NSMutableDictionary dictionary];
     NSMutableDictionary *perProvider = [NSMutableDictionary dictionary];
     NSArray<NSString *> *lines = [raw componentsSeparatedByString:@"\n"];
@@ -2140,6 +2141,7 @@ static NSString *MPFmtTokens(long v) {
         long sc = [o[@"status"] longValue];
         BOOL bad = (sc != 0 && sc != 200);
         if (bad) err++;
+        if ([o[@"tries"] longValue] > 1) retried++;   // A37-3
 
         NSString *md = o[@"model"] ?: @"?";
         NSMutableDictionary *m = perModel[md];

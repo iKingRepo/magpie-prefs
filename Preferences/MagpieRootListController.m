@@ -209,6 +209,28 @@ static NSString *MPBestFile(NSString *rel) {
 // rootfs 的才是活的（providers.json 9236 B vs 155 B）。整目录选根必然把死数据打进备份。
 // 这里对每个相对路径独立挑「可读 + mtime 最新」的那个根，和 MPBestFile 同策略但不带缓存
 // （备份要拿到当下最真实的快照，不能吃 5 秒缓存）。
+// A41-2：记录「存在但当前用户读不了」的文件。
+// 第二台机实测：/rootfs/.../providers.json 是 -rw------- uid=0（引擎按 0077 写出），
+// 面板 uid=501 读不到，MPPathInBestRoot 的 isReadableFileAtPath 直接跳过它，
+// 于是回落到冻结快照的 155 B 空壳 —— 备份里 providers 只剩一个空 key。
+// 静默降级比报错更危险，所以把这类文件记下来，备份完成后明确告知用户。
+static NSMutableSet<NSString *> *MPUnreadableSet(void) {
+    static NSMutableSet *s = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ s = [NSMutableSet set]; });
+    return s;
+}
+static void MPNoteUnreadable(NSString *path) {
+    @synchronized (MPUnreadableSet()) { [MPUnreadableSet() addObject:path]; }
+}
+static NSArray<NSString *> *MPTakeUnreadable(void) {
+    @synchronized (MPUnreadableSet()) {
+        NSArray *a = MPUnreadableSet().allObjects;
+        [MPUnreadableSet() removeAllObjects];
+        return a;
+    }
+}
+
 static NSString *MPPathInBestRoot(NSString *relPath) {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *best = nil;
@@ -218,7 +240,10 @@ static NSString *MPPathInBestRoot(NSString *relPath) {
         NSDictionary *attr = [fm attributesOfItemAtPath:f error:NULL];
         if (!attr) continue;
         if ([attr[NSFileType] isEqual:NSFileTypeDirectory]) continue;
-        if (![fm isReadableFileAtPath:f]) continue;
+        if (![fm isReadableFileAtPath:f]) {
+            MPNoteUnreadable(f);      // A41-3：记下来，备份完成后告警
+            continue;
+        }
         NSDate *d = attr[NSFileModificationDate];
         if (!d) continue;
         if (!bestDate || [d compare:bestDate] == NSOrderedDescending) {
@@ -650,7 +675,36 @@ static NSRegularExpression *MPTimeRegex(void) {
     return nil;
 }
 
+// A43-1：端口探活噪音识别。
+// 实测第二台机 proxy.log 1834 B 全是同一个东西：
+//   ConnectionResetError: [Errno 54] Connection reset by peer
+//   在 socketserver.py process_request_thread → http/server.py handle_one_request
+//   的 self.rfile.readline(65537) 处抛出。
+// 含义：客户端连上 3430 后一个字节都没发就断开（nc -z / 端口扫描 / App 启动前探活）。
+// 请求根本没进来，业务零影响，但 socketserver 默认把异常打到 stderr，
+// 而 lineIsError 看到 "Exception"/"Traceback" 就标红，看着像重大故障。
+// 识别出来单独处理：折叠成一行灰色提示，不占屏幕。
+- (BOOL)isProbeNoiseLine:(NSString *)line {
+    if ([line containsString:@"ConnectionResetError"] &&
+        [line containsString:@"Connection reset by peer"]) return YES;
+    if ([line containsString:@"BrokenPipeError"] &&
+        [line containsString:@"Broken pipe"]) return YES;
+    // 这类异常堆栈的伴随行：路径与代码位置，属于同一条噪音
+    if ([line containsString:@"socketserver.py"] &&
+        ([line containsString:@"process_request_thread"] ||
+         [line containsString:@"finish_request"] ||
+         [line containsString:@"handle_one_request"])) return YES;
+    if ([line containsString:@"http/server.py"] && [line containsString:@"handle_one_request"]) return YES;
+    if ([line containsString:@"self.raw_requestline = self.rfile.readline"]) return YES;
+    if ([line containsString:@"self._sock.recv_into"]) return YES;
+    if ([line containsString:@"Exception occurred during processing of request from"]) return YES;
+    if ([line hasPrefix:@"Traceback (most recent call last)"]) return YES;
+    if ([line isEqualToString:@"----------------------------------------"]) return YES;
+    return NO;
+}
+
 - (BOOL)lineIsError:(NSString *)line {
+    if ([self isProbeNoiseLine:line]) return NO;     // A43-1：探活噪音不算错误
     return [line containsString:@"ERROR"] || [line containsString:@"FATAL"] ||
            [line containsString:@"Traceback"] || [line containsString:@"Exception"] ||
            [line containsString:@"Error:"];
@@ -727,12 +781,32 @@ static NSRegularExpression *MPTimeRegex(void) {
             attributes:@{NSFontAttributeName: [UIFont monospacedSystemFontOfSize:10 weight:0],
                          NSForegroundColorAttributeName: [UIColor tertiaryLabelColor]}]];
     }
-    // 倒序：最新在最上面
-    for (NSUInteger idx = n; idx > from; idx--) {
-        NSString *line = lines[idx - 1];
+    // A43-2：先把「端口探活噪音」整段摘出来，只留一行汇总。
+    // 不这么做的话，proxy.log 里 2 个探活就能刷满整屏红色堆栈，
+    // 真正的业务错误反而被淹没。
+    NSUInteger noiseLines = 0;
+    NSMutableArray<NSString *> *kept = [NSMutableArray array];
+    for (NSUInteger idx = from; idx < n; idx++) {
+        NSString *line = lines[idx];
         if (line.length == 0) continue;
+        if ([self isProbeNoiseLine:line]) { noiseLines++; continue; }
+        [kept addObject:line];
+    }
+
+    // 倒序：最新在最上面
+    for (NSUInteger idx = kept.count; idx > 0; idx--) {
+        NSString *line = kept[idx - 1];
         if (self.errorsOnly && ![self lineIsError:line]) continue;
         [all appendAttributedString:[self attributedLine:line]];
+    }
+
+    if (noiseLines > 0) {
+        NSString *note = [NSString stringWithFormat:
+            @"\n（已折叠 %lu 行端口探活噪音：客户端连上后未发请求即断开，"
+            @"Errno 54，业务无影响）\n", (unsigned long)noiseLines];
+        [all appendAttributedString:[[NSAttributedString alloc] initWithString:note
+            attributes:@{NSFontAttributeName: [UIFont monospacedSystemFontOfSize:10 weight:0],
+                         NSForegroundColorAttributeName: [UIColor tertiaryLabelColor]}]];
     }
     return all;
 }
@@ -2670,8 +2744,13 @@ static NSString *MPFmtTokens(long v) {
 
         NSMutableArray *missing = [NSMutableArray array];
         if (ok && isMain) {
+            // A41-1：files 的 key 是 ".config/magpie/xxx"（见上面 addFileAtPath 调用），
+            // 而 backupCritical 返回裸名 —— 直接 files[k] 永远为 nil，
+            // 导致无论备份成功与否都无条件报「缺 8 个」。
+            // 两个 key 都试，兼容旧档（旧版本存的是裸名）。
             for (NSString *k in [wself backupCritical]) {
-                if (!files[k]) [missing addObject:k];
+                NSString *withPfx = [@".config/magpie" stringByAppendingPathComponent:k];
+                if (!files[withPfx] && !files[k]) [missing addObject:k];
             }
         }
         if (ok) [wself trimBackups];
@@ -2680,15 +2759,31 @@ static NSString *MPFmtTokens(long v) {
             [busy dismissViewControllerAnimated:YES completion:^{
                 if (!ok) {
                     [wself flashMessage:@"备份失败，检查存储空间"];
-                } else if (missing.count) {
-                    // A34-6：列出具体文件名，不再只说「缺 N 个」。
-                    // 只报数量的话，用户和开发者都无法判断是真丢数据还是清单写错。
-                    [wself flashMessage:[NSString stringWithFormat:
-                        @"已备份 %lu 个文件 · 缺：%@", (unsigned long)count,
-                        [missing componentsJoinedByString:@"、"]]];
                 } else {
-                    [wself flashMessage:[NSString stringWithFormat:
-                        @"已备份 %lu 个文件", (unsigned long)count]];
+                    // A41-4：把「读不了所以没备进去」的文件也说出来。
+                    // 否则 providers.json 静默变成 155 B 空壳，用户毫不知情。
+                    NSArray *unread = MPTakeUnreadable();
+                    NSMutableArray *notes = [NSMutableArray array];
+                    if (missing.count)
+                        [notes addObject:[NSString stringWithFormat:@"缺：%@",
+                                          [missing componentsJoinedByString:@"、"]]];
+                    if (unread.count > 0) {
+                        NSMutableArray *names = [NSMutableArray array];
+                        for (NSString *p in unread) {
+                            NSString *n = [p lastPathComponent];
+                            if (![names containsObject:n]) [names addObject:n];
+                        }
+                        [notes addObject:[NSString stringWithFormat:@"权限不足 %lu 个：%@",
+                                          (unsigned long)names.count,
+                                          [names componentsJoinedByString:@"、"]]];
+                    }
+                    if (notes.count)
+                        [wself flashMessage:[NSString stringWithFormat:
+                            @"已备份 %lu 个文件 · %@", (unsigned long)count,
+                            [notes componentsJoinedByString:@" · "]]];
+                    else
+                        [wself flashMessage:[NSString stringWithFormat:
+                            @"已备份 %lu 个文件", (unsigned long)count]];
                 }
             }];
         });

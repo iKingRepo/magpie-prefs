@@ -28,63 +28,95 @@
 //   该软链由 dpkg 或二进制加载时生成，生成时机不确定。
 //   若面板先于软链生成被加载，会误落到 rootfs 路径 → 读不到引擎数据。
 //   直接扫 jbroot 目录没有时序依赖。
-// 结果缓存，只探测一次。
-static NSString *MPResolveRoot(void) {
-    static NSString *cached = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        NSFileManager *fm = [NSFileManager defaultManager];
-        NSString *rel = @"/var/mobile/Library/Magpie";
-        NSString *appDir = @"/var/containers/Bundle/Application";
-        NSString *confRel = @".config/magpie";
+static NSArray<NSString *> *MPRootCandidates(void) {
+    static NSArray<NSString *> *cands = nil;
+    static NSTimeInterval candAt = 0;
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    if (cands && now - candAt < 30.0) return cands;
 
-        // A25-5: 判定「哪个根里有真实数据」。
-        // 面板以 mobile 身份运行，无 vroot，看不到引擎(bootstrap)写入的 rootfs 层。
-        // 候选顺序：jbroot 目录 → /rootfs 真实层 → /var 虚拟层。
-        // 命中条件：该根下 .config/magpie 目录里有 providers.json 或 usage.jsonl，
-        //           或目录非空。全都没有时退回修改时间最新的那个。
-        NSMutableArray *cands = [NSMutableArray array];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *rel = @"/var/mobile/Library/Magpie";
+    NSString *appDir = @"/var/containers/Bundle/Application";
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
 
-        NSArray *entries = [fm contentsOfDirectoryAtPath:appDir error:NULL];
-        for (NSString *name in entries) {
-            if (![name hasPrefix:@".jbroot"]) continue;
-            NSString *jb = [appDir stringByAppendingPathComponent:name];
-            NSString *cand = [jb stringByAppendingString:rel];
-            if (![fm fileExistsAtPath:cand]) continue;
-            NSDictionary *attr = [fm attributesOfItemAtPath:jb error:NULL];
-            NSDate *d = attr[NSFileModificationDate] ?: [NSDate distantPast];
-            [cands addObject:@{@"path": cand, @"date": d}];
-        }
-        // RootHide filemirror：真实数据也可能在 /rootfs 层
-        NSString *rf = [@"/rootfs" stringByAppendingString:rel];
-        if ([fm fileExistsAtPath:rf]) {
-            NSDictionary *attr = [fm attributesOfItemAtPath:rf error:NULL];
-            NSDate *d = attr[NSFileModificationDate] ?: [NSDate distantPast];
-            [cands addObject:@{@"path": rf, @"date": d}];
-        }
-        // 无根 / 虚拟层
-        if ([fm fileExistsAtPath:rel]) {
-            NSDictionary *attr = [fm attributesOfItemAtPath:rel error:NULL];
-            NSDate *d = attr[NSFileModificationDate] ?: [NSDate distantPast];
-            [cands addObject:@{@"path": rel, @"date": d}];
-        }
+    for (NSString *name in [fm contentsOfDirectoryAtPath:appDir error:NULL]) {
+        if (![name hasPrefix:@".jbroot"]) continue;
+        NSString *cand = [[appDir stringByAppendingPathComponent:name]
+                          stringByAppendingString:rel];
+        if ([fm fileExistsAtPath:cand] && ![out containsObject:cand]) [out addObject:cand];
+    }
+    NSString *rf = [@"/rootfs" stringByAppendingString:rel];
+    if ([fm fileExistsAtPath:rf] && ![out containsObject:rf]) [out addObject:rf];
+    if ([fm fileExistsAtPath:rel] && ![out containsObject:rel]) [out addObject:rel];
 
-        // 第一轮：找「有数据」的根
-        for (NSDictionary *c in cands) {
-            NSString *conf = [c[@"path"] stringByAppendingPathComponent:confRel];
-            if (![fm fileExistsAtPath:conf]) continue;
-            NSArray *files = [fm contentsOfDirectoryAtPath:conf error:NULL];
-            if (files.count > 0) { cached = c[@"path"]; return; }
-        }
-        // 第二轮：都没有数据，取最新修改的那个
-        NSDictionary *best = nil;
-        for (NSDictionary *c in cands) {
-            if (!best || [c[@"date"] compare:best[@"date"]] == NSOrderedDescending) best = c;
-        }
-        cached = best[@"path"] ?: rel;
-    });
-    return cached;
+    cands = out;
+    candAt = now;
+    return cands;
 }
+
+// A26-1: 只认「正在被写」的根 —— 谁的数据文件 mtime 最新就读谁。
+// 旧实现用 dispatch_once 永久缓存，装包时复制过去的镜像快照会抢先命中；
+// 引擎随后一直写真根，面板却永远读快照 → 统计/日志有数但不动。
+// 现在每 5 秒重新判定一次，根换了自动切，mtime 检测随之触发重解析。
+static NSString *MPResolveRoot(void) {
+    static NSString *sel = nil;
+    static NSTimeInterval selAt = 0;
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    if (sel && now - selAt < 5.0 &&
+        [[NSFileManager defaultManager] fileExistsAtPath:sel]) return sel;
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *best = nil;
+    NSDate *bestDate = nil;
+    NSString *withConf = nil;
+
+    for (NSString *root in MPRootCandidates()) {
+        NSString *conf = [root stringByAppendingPathComponent:@".config/magpie"];
+        if (!withConf && [fm fileExistsAtPath:conf]) withConf = root;
+
+        for (NSString *rel in @[@".config/magpie/usage.jsonl", @"logs/daemon.log", @"status.json"]) {
+            NSDictionary *attr = [fm attributesOfItemAtPath:
+                                  [root stringByAppendingPathComponent:rel] error:NULL];
+            NSDate *d = attr[NSFileModificationDate];
+            if (!d) continue;
+            if (!bestDate || [d compare:bestDate] == NSOrderedDescending) {
+                bestDate = d;
+                best = root;
+            }
+        }
+    }
+    if (!best) best = withConf ?: [MPRootCandidates() firstObject]
+                       ?: @"/var/mobile/Library/Magpie";
+    sel = best;
+    selAt = now;
+    return sel;
+}
+
+// A26-2: 控制文件（enabled / restart）写到所有可写根，
+// 避免「读切到新根后，开关写到不可写根 → 按钮失效」。
+static BOOL MPWriteAllRoots(NSString *relPath, NSData *data) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    BOOL any = NO;
+    for (NSString *root in MPRootCandidates()) {
+        NSString *p = [root stringByAppendingPathComponent:relPath];
+        if ([data writeToFile:p atomically:YES]) { any = YES; continue; }
+        if ([fm createFileAtPath:p contents:data
+                      attributes:@{NSFilePosixPermissions: @0666}]) any = YES;
+    }
+    return any;
+}
+
+// 读取时同样在所有根里找，取第一个能读到的
+static NSString *MPReadFirstRoot(NSString *relPath) {
+    for (NSString *root in MPRootCandidates()) {
+        NSString *p = [root stringByAppendingPathComponent:relPath];
+        NSString *v = [NSString stringWithContentsOfFile:p
+                                                encoding:NSUTF8StringEncoding error:NULL];
+        if (v) return v;
+    }
+    return nil;
+}
+
 #define MP_ROOT  MPResolveRoot()
 
 #define MAGPIE_ROOT   MP_ROOT
@@ -410,7 +442,13 @@ static NSRegularExpression *MPTimeRegex(void) {
         //   理由 2：truncate 只需文件本身可写，不需要目录写权限，成功率更高。
         //   失败时明确告知原因，不再假装成功。
         NSString *errMsg = nil;
-        NSArray *targets = @[DAEMON_LOG, PROXY_LOG];
+        NSMutableArray *targets = [NSMutableArray array];
+        for (NSString *root in MPRootCandidates()) {
+            for (NSString *rel in @[@"logs/daemon.log", @"logs/proxy.log"]) {
+                NSString *p = [root stringByAppendingPathComponent:rel];
+                if (![targets containsObject:p]) [targets addObject:p];
+            }
+        }
         for (NSString *p in targets) {
             if (![fm fileExistsAtPath:p]) continue;
             if (![fm isWritableFileAtPath:p]) {
@@ -836,7 +874,7 @@ static NSString *MPFmtTokens(long v) {
 #pragma mark 数据
 
 - (NSString *)flagValue {
-    NSString *s = [NSString stringWithContentsOfFile:FLAG_FILE encoding:NSUTF8StringEncoding error:NULL];
+    NSString *s = MPReadFirstRoot(@"enabled");
     s = [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     return s.length ? s : @"1";
 }
@@ -2056,7 +2094,7 @@ static NSString *MPFmtTokens(long v) {
 }
 
 - (void)writeFlag:(NSString *)v {
-    [v writeToFile:FLAG_FILE atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    MPWriteAllRoots(@"enabled", [v dataUsingEncoding:NSUTF8StringEncoding]);
 }
 
 
@@ -2371,13 +2409,7 @@ static NSString *MPFmtTokens(long v) {
 - (void)setMagpieEnabled:(id)value specifier:(PSSpecifier *)__unused specifier {
     BOOL on = [value boolValue];
     NSString *s = on ? @"1" : @"0";
-    NSError *err = nil;
-    [s writeToFile:FLAG_FILE atomically:YES encoding:NSUTF8StringEncoding error:&err];
-    if (err) {
-        [[NSFileManager defaultManager] createFileAtPath:FLAG_FILE
-                                                contents:[s dataUsingEncoding:NSUTF8StringEncoding]
-                                              attributes:@{NSFilePosixPermissions: @0666}];
-    }
+    MPWriteAllRoots(@"enabled", [s dataUsingEncoding:NSUTF8StringEncoding]);
     self.pendingPhase = on ? @"启动中···" : @"停止中···";
     self.pendingRestart = NO;
     self.pendingSince = [[NSDate date] timeIntervalSince1970];
@@ -2392,7 +2424,7 @@ static NSString *MPFmtTokens(long v) {
     if ([self isRestarting]) return;
     NSDictionary *st = [self statusDict];
     self.restartBaselinePid = [st[@"pid"] longValue];
-    [[NSFileManager defaultManager] createFileAtPath:RESTART_FILE contents:[NSData data] attributes:nil];
+    MPWriteAllRoots(@"restart", [NSData data]);
     self.pendingRestart = YES;
     self.pendingPhase = @"重启中···";
     self.pendingSince = [[NSDate date] timeIntervalSince1970];
@@ -2508,9 +2540,7 @@ static NSString *MPFmtTokens(long v) {
     // 结果缓存到 ivar，避免每次点按钮都读一遍文件。
     if (self.cachedWebKey) return self.cachedWebKey;
 
-    NSString *script = [NSString stringWithContentsOfFile:
-                        [MP_ROOT stringByAppendingPathComponent:@"etc/magpie-start"]
-                                                 encoding:NSUTF8StringEncoding error:NULL];
+    NSString *script = MPReadFirstRoot(@"etc/magpie-start");
     NSString *key = nil;
     if (script.length) {
         for (NSString *line in [script componentsSeparatedByString:@"\n"]) {

@@ -9,6 +9,7 @@
 #import <sys/select.h>
 #import <fcntl.h>
 #import <errno.h>
+#include <stdarg.h>
 
 // RootHide 路径解析
 //
@@ -204,6 +205,9 @@ static NSString *MPWebKeyCached(void) {
 // A28-3: 原始 BSD socket 发 HTTP/1.0 请求，彻底绕开 NSURLSession / ATS / nsurlsessiond。
 // 面板跑在 Preferences 宿主进程里，NSURLSession 可能整条链路挂起（无回调、无报错）；
 // 原始 socket 只要进程有网络能力就能通。
+// 前向声明：MPApiLog 定义在下方，MPSocketHTTPGet 内部要用它记 errno。
+static void MPApiLog(NSString *fmt, ...);
+
 static NSString *MPSocketHTTPGet(NSString *host, int port, NSString *pathAndQuery,
                                  NSString *cookie, NSTimeInterval timeout) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);

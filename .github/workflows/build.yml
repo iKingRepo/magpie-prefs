@@ -28,12 +28,37 @@ jobs:
           echo "PKG_ARCH=$ARCH" >> "$GITHUB_ENV"
           echo "package arch = $ARCH"
 
-      - name: Install Theos
+      # 官方推荐：roothide 维护的 theos（自动同步上游，内置 roothide.h）
+      #   roothide.md 第九节：
+      #     bash -c "$(curl -fsSL https://raw.githubusercontent.com/roothide/theos/master/bin/install-theos)"
+      # 与上游差异：
+      #   ✅ 支持 THEOS_PACKAGE_SCHEME = roothide
+      #   ✅ 内置 roothide.h（可直接 #include <roothide.h>，jbroot() 编成真实转换）
+      # 若拉取失败则回退上游 theos（此时 jbroot() 变 stub，代码仍可编译，
+      # 只是路径要靠 .jbroot-* 扫描兜底 —— 已在 MPRootCandidates 里实现）。
+      - name: Install Theos (roothide)
         run: |
           set -euxo pipefail
-          git clone --recursive --depth 1 https://github.com/theos/theos.git "$HOME/theos"
+          if git clone --recursive --depth 1 https://github.com/roothide/theos.git "$HOME/theos"; then
+            echo "theos = roothide/theos (official)"
+            echo "THEOS_VARIANT=roothide" >> "$GITHUB_ENV"
+          else
+            echo "::warning::roothide/theos clone failed, falling back to upstream theos"
+            git clone --recursive --depth 1 https://github.com/theos/theos.git "$HOME/theos"
+            echo "THEOS_VARIANT=upstream" >> "$GITHUB_ENV"
+          fi
           echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
           echo "$HOME/theos/bin" >> "$GITHUB_PATH"
+
+      - name: Check roothide.h availability
+        run: |
+          set -euxo pipefail
+          echo "theos variant = ${THEOS_VARIANT}"
+          if [ -f "$HOME/theos/include/roothide.h" ]; then
+            echo "✅ roothide.h 存在，jbroot() 将编成真实转换"
+          else
+            echo "::warning::roothide.h 缺失，jbroot() 退化为 stub（走 .jbroot-* 扫描兜底）"
+          fi
 
       - name: Install ldid
         run: brew install ldid || true

@@ -1,6 +1,11 @@
+# 官方 roothide 规范（roothide/Developer: roothide.md / interface.md）：
+#   · roothide 不再安装到固定 /var/jb，而是每次越狱装到随机命名的 jbroot 目录
+#   · 依赖库 install_name 必须是 @loader_path/.jbroot/<绝对路径>
+#   · 编译期用 THEOS_PACKAGE_SCHEME = roothide，theos 才会把 jbroot() 编成真实转换
+#   · 同一份源码用 rootless scheme 编译时，jbroot() 自动变空 stub，故代码无需分叉
 ARCHS = arm64 arm64e
 TARGET = iphone:clang:latest:15.0
-THEOS_PACKAGE_SCHEME = rootless
+THEOS_PACKAGE_SCHEME = roothide
 
 include $(THEOS)/makefiles/common.mk
 

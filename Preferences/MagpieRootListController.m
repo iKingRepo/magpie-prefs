@@ -1667,11 +1667,12 @@ static NSString *MPFmtTokens(long v) {
     // A30：表头一行三样 —— 统计 / 更新于 N 秒前 / 胶囊切换器。
     // 不加高表头：自己画的胶囊 22pt，28pt 表头放得下。
     CGFloat W = view.bounds.size.width;
-    // A31：用真实 bounds 垂直居中。之前写死 28pt，但表头实际更高（且含 8pt 上下内边距），
-    // 导致「统计」在上一行、「更新于/胶囊」在下一行，肉眼明显不齐。
-    CGFloat H = view.bounds.size.height;
-    if (H <= 0) H = 28.0;
-    CGFloat midY = H / 2.0;
+    // A32：以「统计」label 自身的中线为唯一基准。
+    // 前两次用 view.bounds.size.height/2 猜表头中线，但系统给 label 的 y 与表头中线
+    // 并不重合（表头有上下内边距，且 label 由 UITableView 布局），所以永远对不齐。
+    // 现在不猜：读 left.frame 的真实中线，另外两样都对齐到它。
+    CGFloat centerY = left.frame.origin.y + left.frame.size.height / 2.0;
+    if (left.frame.size.height <= 0.5) centerY = view.bounds.size.height / 2.0;
     CGFloat segW = 76.0, segH = 22.0;
     CGFloat segX = W - 32.0 - segW;
 
@@ -1685,7 +1686,18 @@ static NSString *MPFmtTokens(long v) {
         [view addSubview:sw];
     }
     if (sw.selectedIndex != self.statsMode) sw.selectedIndex = self.statsMode;
-    sw.frame = CGRectMake(segX, midY - segH / 2.0, segW, segH);
+    sw.frame = CGRectMake(segX, round(centerY - segH / 2.0), segW, segH);
+
+    // A32 一次性诊断：把真实几何写进日志，用实测值代替猜测。
+    // 读法：cat /rootfs/tmp/magpie-api.log | grep GEO
+    static int geoOnce = 0;
+    if (geoOnce < 3) {
+        geoOnce++;
+        MPApiLog(@"GEO 表头 H=%.1f 统计y=%.1f h=%.1f centerY=%.1f 胶囊y=%.1f 字体=%@",
+                 view.bounds.size.height, left.frame.origin.y,
+                 left.frame.size.height, centerY, sw.frame.origin.y,
+                 left.font.fontName);
+    }
 
     // 中：更新于 N 秒前（不再带「· 文件/· API」，来源已由右侧胶囊表达）
     UILabel *age = (UILabel *)[view viewWithTag:9005];
@@ -1701,17 +1713,16 @@ static NSString *MPFmtTokens(long v) {
         age.minimumScaleFactor = 0.8;
         [view addSubview:age];
     }
-    age.font = [UIFont systemFontOfSize:13.0];
+    // 字号直接继承「统计」的 font，两者绝对一致，不靠各自设 13pt 去凑
+    age.font = left.font ?: [UIFont systemFontOfSize:13.0];
     NSString *t = [NSString stringWithFormat:@"更新于 %@", [self dataAgeText]];
     if (![age.text isEqualToString:t]) age.text = t;   // 相同就不重绘，减少闪动
 
     // 左「统计」到右胶囊之间的可用宽度，扣掉两侧留白
     CGFloat ageW = MAX(40.0, segX - 78.0);
-    age.frame = CGRectMake(62.0, midY - 8.0, ageW, 16.0);
-
-    // 「统计」两字也按同一中线重新落位，三样才真正在同一水平线上
-    CGFloat leftH = left.frame.size.height > 0 ? left.frame.size.height : 18.0;
-    left.frame = CGRectMake(16.0, midY - leftH / 2.0, 46.0, leftH);
+    CGFloat ageH = MAX(16.0, left.frame.size.height);
+    age.frame = CGRectMake(62.0, round(centerY - ageH / 2.0), ageW, ageH);
+    // 「统计」不动 —— 它是基准，动它就会和自己错开
 
     [view bringSubviewToFront:age];
     [view bringSubviewToFront:sw];

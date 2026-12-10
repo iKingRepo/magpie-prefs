@@ -2124,6 +2124,7 @@ static NSString *MPFmtTokens(long v) {
                               @"cache": @0, @"models": @{}, @"providers": @{}};
     long req = 0, inT = 0, outT = 0, err = 0, cacheRead = 0;
     long retried = 0;      // A37-3：与今日口径一致，两次统计不打架
+    long canceled = 0;     // A39-3
     NSMutableDictionary *perModel = [NSMutableDictionary dictionary];
     NSMutableDictionary *perProvider = [NSMutableDictionary dictionary];
     NSArray<NSString *> *lines = [raw componentsSeparatedByString:@"\n"];
@@ -2142,6 +2143,7 @@ static NSString *MPFmtTokens(long v) {
         BOOL bad = (sc != 0 && sc != 200);
         if (bad) err++;
         if ([o[@"tries"] longValue] > 1) retried++;   // A37-3
+        if (sc == 0 || sc == 499) canceled++;         // A39-4
 
         NSString *md = o[@"model"] ?: @"?";
         NSMutableDictionary *m = perModel[md];
@@ -2160,7 +2162,7 @@ static NSString *MPFmtTokens(long v) {
         if (bad) pp[@"err"] = @([pp[@"err"] longValue] + 1);
     }
     return @{@"req": @(req), @"in": @(inT), @"out": @(outT), @"err": @(err),
-             @"retried": @(retried),
+             @"retried": @(retried), @"canceled": @(canceled),
              @"cache": @(cacheRead), @"models": perModel, @"providers": perProvider};
 }
 
@@ -3079,6 +3081,8 @@ static NSString *MPFmtTokens(long v) {
     long req = [c[@"req"] longValue], err = [c[@"err"] longValue];
     long inT = [c[@"in"] longValue], outT = [c[@"out"] longValue];
     long cacheRead = [c[@"cache"] longValue];
+    long retried = [c[@"retried"] longValue];     // A39-1
+    long canceled = [c[@"canceled"] longValue];
 
     NSMutableArray *ov = [NSMutableArray array];
     [ov addObject:@{@"name": @"总请求", @"meta": @"全部历史记录",
@@ -3088,6 +3092,13 @@ static NSString *MPFmtTokens(long v) {
                     @"value": err ? [NSString stringWithFormat:@"%@ / %@ 次",
                                      MPFmtCount(req - err), MPFmtCount(err)]
                                   : [NSString stringWithFormat:@"%@ / 0 次", MPFmtCount(req)]}];
+    // A39-2：与今日弹窗 showUsageDetail 对齐，把 API 已给的 retried/canceled 露出来
+    if (retried > 0 || canceled > 0) {
+        [ov addObject:@{@"name": @"重试 / 取消",
+                        @"meta": @"重试过的请求 / 主动中断",
+                        @"value": [NSString stringWithFormat:@"%@ / %@ 次",
+                                   MPFmtCount(retried), MPFmtCount(canceled)]}];
+    }
     [ov addObject:@{@"name": @"输入 token", @"meta": @"累计输入用量",
                     @"value": MPFmtTokens(inT)}];
     [ov addObject:@{@"name": @"输出 token", @"meta": @"累计输出用量",

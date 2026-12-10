@@ -3,6 +3,12 @@
 #import <UIKit/UIKit.h>
 #import <time.h>
 #import <unistd.h>
+#import <sys/socket.h>
+#import <netinet/in.h>
+#import <arpa/inet.h>
+#import <sys/select.h>
+#import <fcntl.h>
+#import <errno.h>
 
 // RootHide 路径解析
 //
@@ -195,48 +201,105 @@ static NSString *MPWebKeyCached(void) {
     return cached;
 }
 
-// 同步 GET（超时 2 秒）。**只允许从后台队列调用**，绝不在主线程调。
-//
-// A28 修正（实测依据）：
-//   1. 引擎的 Cookie 名固定为 magpie_web_3431，值就是 webKey 本身，
-//      实测可直接构造 "magpie_web_3431=<key>" 请求 /api/* 返回 200，
-//      省掉 GET /?k= 的 303 往返，少一个失败点。
-//   2. 面板 Info.plist 必须带 NSAppTransportSecurity（ATS），
-//      否则 iOS 默认拦截 http://127.0.0.1 明文请求，NSURLSession 直接失败，
-//      代码会静默退回文件通道 —— 这正是 0.0.38 显示「· 文件」的原因。
+// A28-3: 原始 BSD socket 发 HTTP/1.0 请求，彻底绕开 NSURLSession / ATS / nsurlsessiond。
+// 面板跑在 Preferences 宿主进程里，NSURLSession 可能整条链路挂起（无回调、无报错）；
+// 原始 socket 只要进程有网络能力就能通。
+static NSString *MPSocketHTTPGet(NSString *host, int port, NSString *pathAndQuery,
+                                 NSString *cookie, NSTimeInterval timeout) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return nil;
+
+    int flags = fcntl(fd, F_GETFL, 0);
+    fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+
+    struct sockaddr_in sa; memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons((uint16_t)port);
+    inet_pton(AF_INET, [host UTF8String], &sa.sin_addr);
+
+    int rc = connect(fd, (struct sockaddr *)&sa, sizeof(sa));
+    if (rc < 0 && errno != EINPROGRESS) { close(fd); return nil; }
+    if (rc < 0) {
+        fd_set wf; FD_ZERO(&wf); FD_SET(fd, &wf);
+        struct timeval tv; tv.tv_sec = (long)timeout; tv.tv_usec = 0;
+        rc = select(fd + 1, NULL, &wf, NULL, &tv);
+        if (rc <= 0) { close(fd); return nil; }
+        int soerr = 0; socklen_t sl = sizeof(soerr);
+        getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &sl);
+        if (soerr != 0) { close(fd); return nil; }
+    }
+
+    struct timeval rto; rto.tv_sec = (long)timeout; rto.tv_usec = 0;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rto, sizeof(rto));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &rto, sizeof(rto));
+
+    NSMutableString *req = [NSMutableString stringWithFormat:
+        @"GET %@ HTTP/1.0\r\nHost: %@:%d\r\nConnection: close\r\n", pathAndQuery, host, port];
+    if (cookie.length) [req appendFormat:@"Cookie: %@\r\n", cookie];
+    [req appendString:@"\r\n"];
+
+    NSData *rd = [req dataUsingEncoding:NSUTF8StringEncoding];
+    const uint8_t *p = rd.bytes; NSUInteger left = rd.length;
+    while (left > 0) {
+        ssize_t n = send(fd, p, left, 0);
+        if (n <= 0) { close(fd); return nil; }
+        p += n; left -= (NSUInteger)n;
+    }
+
+    NSMutableData *buf = [NSMutableData data];
+    uint8_t tmp[4096]; ssize_t n;
+    while ((n = recv(fd, tmp, sizeof(tmp), 0)) > 0) {
+        [buf appendBytes:tmp length:(NSUInteger)n];
+    }
+    close(fd);
+    if (buf.length == 0) return nil;
+
+    NSString *resp = [[NSString alloc] initWithData:buf encoding:NSUTF8StringEncoding];
+    if (!resp) resp = [[NSString alloc] initWithData:buf encoding:NSISOLatin1StringEncoding];
+    if (!resp) return nil;
+
+    NSRange sep = [resp rangeOfString:@"\r\n\r\n"];
+    if (sep.location == NSNotFound) return nil;
+    return [resp substringFromIndex:NSMaxRange(sep)];
+}
+
+// 诊断日志：把每次 API 尝试的结果写到 /tmp/magpie-api.log（mobile 可读），
+// 用于真机确认到底是「没发出」「连不上」还是「返回非 JSON」。
+static void MPApiLog(NSString *fmt, ...) {
+    va_list ap; va_start(ap, fmt);
+    NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
+    va_end(ap);
+    NSString *line = [NSString stringWithFormat:@"%@ %@\n",
+                      [NSDate date], msg];
+    NSString *path = @"/tmp/magpie-api.log";
+    NSDictionary *a = [[NSFileManager defaultManager] attributesOfItemAtPath:path error:NULL];
+    if ([a[NSFileSize] unsignedLongLongValue] > 64 * 1024)
+        [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
+    NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
+    if (!fh) {
+        [[NSFileManager defaultManager] createFileAtPath:path contents:nil attributes:nil];
+        fh = [NSFileHandle fileHandleForWritingAtPath:path];
+    }
+    if (fh) { [fh seekToEndOfFile]; [fh writeData:[line dataUsingEncoding:NSUTF8StringEncoding]]; [fh closeFile]; }
+}
+
 static id MPAPIGet(NSString *path) {
-    NSString *base = @"http://127.0.0.1:3431";
-    NSString *key  = MPWebKeyCached();
-    if (!key.length) return nil;
+    NSString *key = MPWebKeyCached();
+    if (!key.length) { MPApiLog(@"API %@ 跳过：webKey 为空", path); return nil; }
 
-    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
-    cfg.timeoutIntervalForRequest = 2.0;
-    cfg.timeoutIntervalForResource = 3.0;
-    cfg.HTTPShouldSetCookies = NO;
-    cfg.HTTPCookieAcceptPolicy = NSHTTPCookieAcceptPolicyNever;
-    cfg.requestCachePolicy = NSURLRequestReloadIgnoringLocalAndRemoteCacheData;
-    NSURLSession *sess = [NSURLSession sessionWithConfiguration:cfg];
+    NSString *cookie = [NSString stringWithFormat:@"magpie_web_3431=%@", key];
+    NSString *body = MPSocketHTTPGet(@"127.0.0.1", 3431, path, cookie, 3.0);
+    if (!body.length) { MPApiLog(@"API %@ 失败：socket 无响应（连不上/超时）", path); return nil; }
 
-    NSMutableURLRequest *rq = [NSMutableURLRequest requestWithURL:
-                               [NSURL URLWithString:[base stringByAppendingString:path]]];
-    rq.timeoutInterval = 3.0;
-    rq.cachePolicy = NSURLRequestReloadIgnoringLocalAndRemoteCacheData;
-    [rq setValue:[NSString stringWithFormat:@"magpie_web_3431=%@", key]
-        forHTTPHeaderField:@"Cookie"];
-
-    __block id result = nil;
-    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-    [[sess dataTaskWithRequest:rq
-        completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
-            if (d.length) {
-                id o = [NSJSONSerialization JSONObjectWithData:d options:0 error:NULL];
-                if (o) result = o;
-            }
-            dispatch_semaphore_signal(sem);
-        }] resume];
-    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC));
-    [sess finishTasksAndInvalidate];
-    return result;
+    id o = [NSJSONSerialization JSONObjectWithData:[body dataUsingEncoding:NSUTF8StringEncoding]
+                                           options:0 error:NULL];
+    if (![o isKindOfClass:[NSDictionary class]]) {
+        MPApiLog(@"API %@ 返回非 JSON：%@", path,
+                 [body substringToIndex:MIN((NSUInteger)120, body.length)]);
+        return nil;
+    }
+    MPApiLog(@"API %@ OK：%lu 字节", path, (unsigned long)body.length);
+    return o;
 }
 
 // 把 /api/usage 的 JSON 转成 UI 一直在用的内部结构，字段名不变，

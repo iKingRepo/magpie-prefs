@@ -158,6 +158,127 @@ static NSString *MPReadFirstRoot(NSString *relPath) {
     return nil;
 }
 
+#pragma mark - 引擎 API（A28：数据优先走 IPC，文件仅作兜底）
+
+// 引擎在 127.0.0.1:3431 提供 HTTP API，需要 Cookie 认证：
+//   GET /?k=<webKey> → Set-Cookie
+//   GET /api/usage?period=today  (带 Cookie)
+// URL 直带 ?k= 会被 303 重定向到无 key 的地址，所以必须先取 Cookie。
+
+static NSString *MPWebKeyCached(void) {
+    static NSString *cached = nil;
+    if (cached) return cached;
+    NSString *script = MPReadFirstRoot(@"etc/magpie-start");
+    NSString *key = nil;
+    if (script.length) {
+        for (NSString *line in [script componentsSeparatedByString:@"\n"]) {
+            NSString *t = [line stringByTrimmingCharactersInSet:
+                           [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if (![t hasPrefix:@"export MAGPIE_WEB_KEY="]) continue;
+            NSString *v = [t substringFromIndex:@"export MAGPIE_WEB_KEY=".length];
+            v = [v stringByTrimmingCharactersInSet:
+                 [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if (v.length >= 2) {
+                unichar a = [v characterAtIndex:0];
+                unichar b = [v characterAtIndex:v.length - 1];
+                if ((a == '"' && b == '"') || (a == '\'' && b == '\''))
+                    v = [v substringWithRange:NSMakeRange(1, v.length - 2)];
+            }
+            NSRange hash = [v rangeOfString:@" #"];
+            if (hash.location != NSNotFound)
+                v = [[v substringToIndex:hash.location]
+                     stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+            if (v.length) { key = v; break; }
+        }
+    }
+    cached = key.length ? key : @"magpieios2026key";
+    return cached;
+}
+
+// 同步 GET（超时 2 秒）。**只允许从后台队列调用**，绝不在主线程调，
+// 否则引擎挂掉时会把 UI 卡住 2 秒。
+static id MPAPIGet(NSString *path) {
+    NSString *base = @"http://127.0.0.1:3431";
+    NSString *key = MPWebKeyCached();
+    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    cfg.timeoutIntervalForRequest = 2.0;
+    cfg.timeoutIntervalForResource = 3.0;
+    cfg.HTTPShouldSetCookies = NO;
+    NSURLSession *sess = [NSURLSession sessionWithConfiguration:cfg];
+
+    __block NSString *cookie = nil;
+    __block id result = nil;
+    __block dispatch_semaphore_t sem;
+
+    NSString *esc = [key stringByAddingPercentEncodingWithAllowedCharacters:
+                     [NSCharacterSet URLQueryAllowedCharacterSet]] ?: key;
+    NSString *authURL = [NSString stringWithFormat:@"%@/?k=%@", base, esc];
+    sem = dispatch_semaphore_create(0);
+    [[sess dataTaskWithURL:[NSURL URLWithString:authURL]
+        completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+            if ([r isKindOfClass:[NSHTTPURLResponse class]]) {
+                NSString *sc = [(NSHTTPURLResponse *)r allHeaderFields][@"Set-Cookie"];
+                if (sc.length) cookie = [sc componentsSeparatedByString:@";"].firstObject;
+            }
+            dispatch_semaphore_signal(sem);
+        }] resume];
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC));
+    if (!cookie.length) { [sess finishTasksAndInvalidate]; return nil; }
+
+    NSMutableURLRequest *rq = [NSMutableURLRequest requestWithURL:
+                               [NSURL URLWithString:[base stringByAppendingString:path]]];
+    rq.timeoutInterval = 3.0;
+    [rq setValue:cookie forHTTPHeaderField:@"Cookie"];
+    sem = dispatch_semaphore_create(0);
+    [[sess dataTaskWithRequest:rq
+        completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+            if (d.length) {
+                id o = [NSJSONSerialization JSONObjectWithData:d options:0 error:NULL];
+                if (o) result = o;
+            }
+            dispatch_semaphore_signal(sem);
+        }] resume];
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC));
+    [sess finishTasksAndInvalidate];
+    return result;
+}
+
+// 把 /api/usage 的 JSON 转成 UI 一直在用的内部结构，字段名不变，
+// 下游 usageText / providersText / showUsageDetail / showProviderDetail 全部零改动。
+static NSDictionary *MPUsageDictFromAPI(NSDictionary *api) {
+    if (![api isKindOfClass:[NSDictionary class]]) return nil;
+    if (![api[@"calls"] respondsToSelector:@selector(longValue)]) return nil;
+
+    NSMutableDictionary *perProvider = [NSMutableDictionary dictionary];
+    for (id e in (api[@"providers"] ?: @[])) {
+        if (![e isKindOfClass:[NSDictionary class]]) continue;
+        NSString *name = e[@"id"] ?: e[@"provider"] ?: @"?";
+        perProvider[name] = @{@"req": e[@"calls"]  ?: @0,
+                              @"err": e[@"errors"] ?: @0,
+                              @"in":  e[@"input"]  ?: @0,
+                              @"out": e[@"output"] ?: @0};
+    }
+    NSMutableDictionary *perModel = [NSMutableDictionary dictionary];
+    for (id e in (api[@"models"] ?: @[])) {
+        if (![e isKindOfClass:[NSDictionary class]]) continue;
+        NSString *name = e[@"model"] ?: e[@"id"] ?: @"?";
+        perModel[name] = @{@"req": e[@"calls"]  ?: @0,
+                           @"err": e[@"errors"] ?: @0,
+                           @"in":  e[@"input"]  ?: @0,
+                           @"out": e[@"output"] ?: @0};
+    }
+    return @{@"req":  api[@"calls"]      ?: @0,
+             @"in":   api[@"input"]      ?: @0,
+             @"out":  api[@"output"]     ?: @0,
+             @"err":  api[@"errors"]     ?: @0,
+             @"cache": api[@"cache_read"] ?: @0,
+             @"cost": api[@"cost"]       ?: @0,
+             @"providers": perProvider,
+             @"models": perModel,
+             @"providerCount": @(perProvider.count),
+             @"source": @"api"};
+}
+
 #define MP_ROOT  MPResolveRoot()
 
 #define MAGPIE_ROOT   MP_ROOT
@@ -841,6 +962,8 @@ static NSString *MPFmtTokens(long v) {
 @property (nonatomic, assign) NSTimeInterval usageMtime;
 @property (nonatomic, assign) unsigned long long usageSize;
 @property (nonatomic, assign) BOOL statsReloading;
+@property (nonatomic, copy) NSString *statsSource;
+@property (nonatomic, assign) NSTimeInterval apiAt;
 @property (nonatomic, assign) NSTimeInterval deadSince;
 @property (nonatomic, assign) int healAttempts;
 @property (nonatomic, assign) NSTimeInterval lastHealAt;
@@ -868,6 +991,8 @@ static NSString *MPFmtTokens(long v) {
 - (void)appDidBecomeActive:(NSNotification *)n;
 - (NSDictionary *)usageStats;
 - (NSDictionary *)parseTodayStats;
+- (NSDictionary *)parseTodayStatsFromFile;
+- (void)refreshStatsAsync;
 - (void)checkUsageFileChanged;
 - (id)requestText:(PSSpecifier *)spec;
 - (id)totalText:(PSSpecifier *)spec;
@@ -881,6 +1006,7 @@ static NSString *MPFmtTokens(long v) {
 - (void)checkUpdate:(PSSpecifier *)spec;
 - (NSString *)humanCount:(long)n;
 - (NSDictionary *)computeTotalStats;
+- (NSDictionary *)computeTotalStatsFromFile;
 - (id)usageText:(PSSpecifier *)spec;
 - (id)providersText:(PSSpecifier *)spec;
 - (void)copyPanel:(PSSpecifier *)spec;
@@ -1182,10 +1308,14 @@ static NSString *MPFmtTokens(long v) {
 - (NSString *)dataAgeText {
     if (self.statsAt <= 0) return @"等待解析";
     long age = (long)([[NSDate date] timeIntervalSince1970] - self.statsAt);
-    if (age < 2)  return @"刚刚";
-    if (age < 60) return [NSString stringWithFormat:@"%ld 秒前", age];
-    if (age < 3600) return [NSString stringWithFormat:@"%ld 分前", age / 60];
-    return [NSString stringWithFormat:@"%ld 小时前", age / 3600];
+    NSString *when = @"刚刚";
+    if (age >= 2 && age < 60)         when = [NSString stringWithFormat:@"%ld 秒前", age];
+    else if (age >= 60 && age < 3600) when = [NSString stringWithFormat:@"%ld 分前", age / 60];
+    else if (age >= 3600)             when = [NSString stringWithFormat:@"%ld 小时前", age / 3600];
+    // A28：明确标出数据来源，杜绝「静默失败」——读不到时用户一眼能看出问题
+    if ([self.statsSource isEqualToString:@"api"])  return [NSString stringWithFormat:@"%@ · API", when];
+    if ([self.statsSource isEqualToString:@"file"]) return [NSString stringWithFormat:@"%@ · 文件", when];
+    return [NSString stringWithFormat:@"%@ · 不可读", when];
 }
 
 - (void)clearStatsClockInView:(UIView *)view {
@@ -1328,7 +1458,9 @@ static NSString *MPFmtTokens(long v) {
 #pragma mark 统计
 
 // 读 usage.jsonl，只统计今天；20 秒缓存，避免每秒心跳反复解析大文件
-- (NSDictionary *)parseTodayStats {
+// 文件通道（兜底）：A28 前的主通道，现降级为 API 不可用时的退路。
+// 保留原实现不动，避免行为回归。
+- (NSDictionary *)parseTodayStatsFromFile {
     long req = 0, inTok = 0, outTok = 0, err = 0;
     NSMutableDictionary *perProvider = [NSMutableDictionary dictionary];
     NSMutableDictionary *perModel = [NSMutableDictionary dictionary];
@@ -1391,38 +1523,78 @@ static NSString *MPFmtTokens(long v) {
               @"providerCount": @(providerCount) };
 }
 
+// A28：API 优先，文件兜底。API 是引擎自己算的权威数据，
+// 天然免疫路径/权限/格式三类问题。
+- (NSDictionary *)parseTodayStats {
+    NSDictionary *d = MPUsageDictFromAPI(MPAPIGet(@"/api/usage?period=today"));
+    if (d) {
+        // 供应商总数走 /api/providers（含尚未产生请求的），失败才用本次出现过的数量
+        NSDictionary *pv = MPAPIGet(@"/api/providers");
+        NSArray *list = pv[@"providers"];
+        if ([list isKindOfClass:[NSArray class]] && list.count > 0) {
+            NSMutableDictionary *m = [d mutableCopy];
+            m[@"providerCount"] = @(list.count);
+            return m;
+        }
+        return d;
+    }
+    NSMutableDictionary *f = [[self parseTodayStatsFromFile] mutableCopy];
+    f[@"source"] = @"file";
+    return f;
+}
+
+// A28：specifier getter 跑在主线程，绝不能在这里同步请求。
+// 有缓存就立刻返回，同时触发后台刷新。
 - (NSDictionary *)usageStats {
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
     if (self.statsCache && now - self.statsAt < 20) return self.statsCache;
-    NSDictionary *st = [self parseTodayStats];
-    self.statsCache = st;
-    self.statsAt = now;
-    return st;
+    [self refreshStatsAsync];
+    return self.statsCache ?: @{@"req": @0, @"in": @0, @"out": @0, @"err": @0,
+                                @"providers": @{}, @"models": @{},
+                                @"providerCount": @0, @"source": @"none"};
 }
 
-- (void)checkUsageFileChanged {
-    NSDictionary *attrs = [[NSFileManager defaultManager]
-                           attributesOfItemAtPath:USAGE_FILE error:NULL];
-    if (!attrs) return;
-    NSTimeInterval mt = [attrs[NSFileModificationDate] timeIntervalSince1970];
-    unsigned long long sz = [attrs[NSFileSize] unsignedLongLongValue];
-    if (mt == self.usageMtime && sz == self.usageSize) return;   // 文件没变，数据就是旧的
-    self.usageMtime = mt;
-    self.usageSize = sz;
+// A28：统一后台刷新入口（API 优先、文件兜底都在 parseTodayStats 里完成）
+- (void)refreshStatsAsync {
     if (self.statsReloading) return;
     self.statsReloading = YES;
-
     __weak typeof(self) wself = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         NSDictionary *st = [wself parseTodayStats];
         dispatch_async(dispatch_get_main_queue(), ^{
-            wself.statsCache = st;
-            wself.statsAt = [[NSDate date] timeIntervalSince1970];   // 真实解析完成时刻
+            if (st) {
+                wself.statsCache = st;
+                wself.statsAt = [[NSDate date] timeIntervalSince1970];
+                wself.statsSource = st[@"source"];
+            }
             wself.statsReloading = NO;
-            [wself applyStatsColors];          // 原地重绘，不重建 cell
+            [wself applyStatsColors];
             [wself refreshStatsHeader];
         });
     });
+}
+
+- (void)checkUsageFileChanged {
+    // 文件通道：变了立刻重解析（A28 起降级为兜底）
+    BOOL fileChanged = NO;
+    NSDictionary *attrs = [[NSFileManager defaultManager]
+                           attributesOfItemAtPath:USAGE_FILE error:NULL];
+    if (attrs) {
+        NSTimeInterval mt = [attrs[NSFileModificationDate] timeIntervalSince1970];
+        unsigned long long sz = [attrs[NSFileSize] unsignedLongLongValue];
+        if (mt != self.usageMtime || sz != self.usageSize) {
+            self.usageMtime = mt;
+            self.usageSize = sz;
+            fileChanged = YES;
+        }
+    }
+    // API 通道：每 5 秒一次。文件读不到（权限/路径问题）也照刷，
+    // 这是 A28 的关键修复 —— 旧实现 attrs 为 nil 时直接 return，一次都不刷新。
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    BOOL apiDue = (now - self.apiAt >= 5.0);
+    if (apiDue) self.apiAt = now;
+    if (!fileChanged && !apiDue) return;
+    [self refreshStatsAsync];
 }
 
 - (NSString *)humanTokens:(long)v {
@@ -1445,7 +1617,8 @@ static NSString *MPFmtTokens(long v) {
     return [f stringFromNumber:@(n)] ?: [NSString stringWithFormat:@"%ld", n];
 }
 
-- (NSDictionary *)computeTotalStats {
+// 文件通道（兜底）：A28 前的主通道，现降级。原实现不动。
+- (NSDictionary *)computeTotalStatsFromFile {
     NSString *raw = [NSString stringWithContentsOfFile:USAGE_FILE
                                                encoding:NSUTF8StringEncoding error:NULL];
     if (!raw.length) return @{@"req": @0, @"in": @0, @"out": @0, @"err": @0,
@@ -1487,6 +1660,13 @@ static NSString *MPFmtTokens(long v) {
     }
     return @{@"req": @(req), @"in": @(inT), @"out": @(outT), @"err": @(err),
              @"cache": @(cacheRead), @"models": perModel, @"providers": perProvider};
+}
+
+// A28：累计统计走 /api/usage?period=all，不再整文件逐行解析 2MB+ 的 jsonl。
+- (NSDictionary *)computeTotalStats {
+    NSDictionary *d = MPUsageDictFromAPI(MPAPIGet(@"/api/usage?period=all"));
+    if (d) return d;
+    return [self computeTotalStatsFromFile];
 }
 
 - (NSString *)pluginVersionText:(PSSpecifier *)__unused spec {
@@ -2578,43 +2758,9 @@ static NSString *MPFmtTokens(long v) {
 }
 
 - (NSString *)webKey {
-    // 从看门狗脚本读取真实值：export MAGPIE_WEB_KEY=xxx
-    // 结果缓存到 ivar，避免每次点按钮都读一遍文件。
     if (self.cachedWebKey) return self.cachedWebKey;
-
-    NSString *script = MPReadFirstRoot(@"etc/magpie-start");
-    NSString *key = nil;
-    if (script.length) {
-        for (NSString *line in [script componentsSeparatedByString:@"\n"]) {
-            NSString *t = [line stringByTrimmingCharactersInSet:
-                           [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-            if (![t hasPrefix:@"export MAGPIE_WEB_KEY="]) continue;
-            NSString *v = [t substringFromIndex:@"export MAGPIE_WEB_KEY=".length];
-            v = [v stringByTrimmingCharactersInSet:
-                 [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-            // 剥掉 shell 引号，兼容 export MAGPIE_WEB_KEY="abc" / 'abc'
-            if (v.length >= 2) {
-                unichar a = [v characterAtIndex:0];
-                unichar b = [v characterAtIndex:v.length - 1];
-                if ((a == '"' && b == '"') || (a == '\'' && b == '\'')) {
-                    v = [v substringWithRange:NSMakeRange(1, v.length - 2)];
-                }
-            }
-            // 去掉行内注释
-            NSRange hash = [v rangeOfString:@" #"];
-            if (hash.location != NSNotFound) {
-                v = [[v substringToIndex:hash.location]
-                     stringByTrimmingCharactersInSet:
-                     [NSCharacterSet whitespaceCharacterSet]];
-            }
-            if (v.length) { key = v; break; }
-        }
-    }
-    // 兜底：脚本缺失或格式变了也不至于拼出空 key
-    if (key.length == 0) key = @"magpieios2026key";
-
-    self.cachedWebKey = key;
-    return key;
+    self.cachedWebKey = MPWebKeyCached();
+    return self.cachedWebKey;
 }
 
 // 拼出带 key 的完整面板地址

@@ -1689,18 +1689,6 @@ static NSString *MPFmtTokens(long v) {
     // 不 round：iOS 支持 subpixel，0.5pt 在 3x 屏是 1.5 像素，round 反而引入偏差
     sw.frame = CGRectMake(segX, centerY - segH / 2.0, segW, segH);
 
-    // A32 一次性诊断：把真实几何写进日志，用实测值代替猜测。
-    // 读法：cat /rootfs/tmp/magpie-api.log | grep GEO
-    static int geoOnce = 0;
-    if (geoOnce < 3) {
-        geoOnce++;
-        MPApiLog(@"GEO 表头H=%.1f 统计y=%.1f h=%.1f cY=%.1f | 胶囊y=%.1f 中线=%.1f | agey=%.1f 中线=%.1f | 字号 统计=%.1f age=%.1f 胶囊=13.0",
-                 view.bounds.size.height, left.frame.origin.y, left.frame.size.height, centerY,
-                 sw.frame.origin.y, sw.frame.origin.y + segH / 2.0,
-                 age.frame.origin.y, age.frame.origin.y + age.frame.size.height / 2.0,
-                 left.font.pointSize, age.font.pointSize);
-    }
-
     // 中：更新于 N 秒前（不再带「· 文件/· API」，来源已由右侧胶囊表达）
     UILabel *age = (UILabel *)[view viewWithTag:9005];
     if (!age) {
@@ -1724,6 +1712,18 @@ static NSString *MPFmtTokens(long v) {
     CGFloat ageW = MAX(40.0, segX - 78.0);
     CGFloat ageH = MAX(16.0, left.frame.size.height);
     age.frame = CGRectMake(62.0, centerY - ageH / 2.0, ageW, ageH);
+
+    // A33 一次性诊断：三者中线与字号实测，用数据代替猜测。
+    // 读法：sudo grep GEO /rootfs/tmp/magpie-api.log
+    static int geoOnce = 0;
+    if (geoOnce < 3) {
+        geoOnce++;
+        MPApiLog(@"GEO 表头H=%.1f | 统计 cY=%.1f 字号%.1f | age cY=%.1f 字号%.1f | 胶囊 cY=%.1f 字号13.0",
+                 view.bounds.size.height,
+                 centerY, left.font.pointSize,
+                 age.frame.origin.y + age.frame.size.height / 2.0, age.font.pointSize,
+                 sw.frame.origin.y + segH / 2.0);
+    }
     // 「统计」不动 —— 它是基准，动它就会和自己错开
 
     [view bringSubviewToFront:age];

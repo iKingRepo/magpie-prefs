@@ -1035,7 +1035,22 @@ static NSString *MPFmtTokens(long v) {
     static NSString *cid = @"typeCell";
     UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:cid];
     if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cid];
-    c.textLabel.text = [MPBackupTypeViewController titles][ip.row];
+
+    // A31：标题按档位着色，与「恢复备份 / 导出备份」列表保持同一套视觉语言。
+    // 蓝=主要、紫=插件、橙=全量。
+    NSString *title = [MPBackupTypeViewController titles][ip.row];
+    NSArray *colors = @[[UIColor systemBlueColor],
+                        [UIColor systemPurpleColor],
+                        [UIColor systemOrangeColor]];
+    UIFont *baseFont = c.textLabel.font ?: [UIFont systemFontOfSize:17.0];
+    NSMutableAttributedString *as =
+        [[NSMutableAttributedString alloc] initWithString:title];
+    [as addAttribute:NSFontAttributeName value:baseFont
+                range:NSMakeRange(0, title.length)];
+    [as addAttribute:NSForegroundColorAttributeName value:colors[ip.row]
+                range:NSMakeRange(0, title.length)];
+    c.textLabel.attributedText = as;
+
     c.detailTextLabel.text = [self subTextForRow:ip.row];
     c.detailTextLabel.numberOfLines = 2;
     c.detailTextLabel.textColor = [UIColor secondaryLabelColor];
@@ -1631,9 +1646,13 @@ static NSString *MPFmtTokens(long v) {
 }
 
 - (void)clearStatsClockInView:(UIView *)view {
-    // header view 会被不同 section 复用，复用前必须把我们的时钟 label 摘掉
-    UILabel *r = (UILabel *)[view viewWithTag:9005];
-    if (r) [r removeFromSuperview];
+    // header view 会被不同 section 复用，复用前必须把我们的控件全摘掉。
+    // A31：之前只摘了 9005（更新时间 label），漏了 9006（胶囊切换器），
+    // 结果胶囊跟着复用视图跑到「服务」「操作」表头上 —— 真机截图实锤。
+    UILabel *age = (UILabel *)[view viewWithTag:9005];
+    if (age) [age removeFromSuperview];
+    UIView *sw = [view viewWithTag:9006];
+    if (sw) [sw removeFromSuperview];
 }
 
 - (void)applyStatsHeaderToView:(UIView *)view {
@@ -1648,6 +1667,11 @@ static NSString *MPFmtTokens(long v) {
     // A30：表头一行三样 —— 统计 / 更新于 N 秒前 / 胶囊切换器。
     // 不加高表头：自己画的胶囊 22pt，28pt 表头放得下。
     CGFloat W = view.bounds.size.width;
+    // A31：用真实 bounds 垂直居中。之前写死 28pt，但表头实际更高（且含 8pt 上下内边距），
+    // 导致「统计」在上一行、「更新于/胶囊」在下一行，肉眼明显不齐。
+    CGFloat H = view.bounds.size.height;
+    if (H <= 0) H = 28.0;
+    CGFloat midY = H / 2.0;
     CGFloat segW = 76.0, segH = 22.0;
     CGFloat segX = W - 32.0 - segW;
 
@@ -1661,7 +1685,7 @@ static NSString *MPFmtTokens(long v) {
         [view addSubview:sw];
     }
     if (sw.selectedIndex != self.statsMode) sw.selectedIndex = self.statsMode;
-    sw.frame = CGRectMake(segX, (28.0 - segH) / 2.0, segW, segH);
+    sw.frame = CGRectMake(segX, midY - segH / 2.0, segW, segH);
 
     // 中：更新于 N 秒前（不再带「· 文件/· API」，来源已由右侧胶囊表达）
     UILabel *age = (UILabel *)[view viewWithTag:9005];
@@ -1683,7 +1707,11 @@ static NSString *MPFmtTokens(long v) {
 
     // 左「统计」到右胶囊之间的可用宽度，扣掉两侧留白
     CGFloat ageW = MAX(40.0, segX - 78.0);
-    age.frame = CGRectMake(62.0, (28.0 - 16.0) / 2.0, ageW, 16.0);
+    age.frame = CGRectMake(62.0, midY - 8.0, ageW, 16.0);
+
+    // 「统计」两字也按同一中线重新落位，三样才真正在同一水平线上
+    CGFloat leftH = left.frame.size.height > 0 ? left.frame.size.height : 18.0;
+    left.frame = CGRectMake(16.0, midY - leftH / 2.0, 46.0, leftH);
 
     [view bringSubviewToFront:age];
     [view bringSubviewToFront:sw];
@@ -2978,7 +3006,7 @@ static NSString *MPFmtTokens(long v) {
 // header 即将上屏：这是唯一能保证「一出生就是正确文案」的时机
 - (void)tableView:(UITableView *)__unused tv willDisplayHeaderView:(UIView *)view forSection:(NSInteger)section {
     if (section == [self serviceSectionIndex]) {
-        [self clearStatsClockInView:view];
+        [self clearStatsClockInView:view];      // 摘掉残留的 9005/9006
         UILabel *l = [self firstLabelIn:view];
         if (!l) return;
         [self applyServiceAttributed:l line:[self serviceLine]];

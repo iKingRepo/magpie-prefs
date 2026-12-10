@@ -218,16 +218,25 @@ static NSString *MPSocketHTTPGet(NSString *host, int port, NSString *pathAndQuer
     inet_pton(AF_INET, [host UTF8String], &sa.sin_addr);
 
     int rc = connect(fd, (struct sockaddr *)&sa, sizeof(sa));
-    if (rc < 0 && errno != EINPROGRESS) { close(fd); return nil; }
+    if (rc < 0 && errno != EINPROGRESS) {
+        MPApiLog(@"socket connect 失败 errno=%d", errno);
+        close(fd); return nil;
+    }
     if (rc < 0) {
         fd_set wf; FD_ZERO(&wf); FD_SET(fd, &wf);
         struct timeval tv; tv.tv_sec = (long)timeout; tv.tv_usec = 0;
         rc = select(fd + 1, NULL, &wf, NULL, &tv);
-        if (rc <= 0) { close(fd); return nil; }
+        if (rc <= 0) { MPApiLog(@"socket connect 超时/select=%d", rc); close(fd); return nil; }
         int soerr = 0; socklen_t sl = sizeof(soerr);
         getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &sl);
-        if (soerr != 0) { close(fd); return nil; }
+        if (soerr != 0) { MPApiLog(@"socket connect SO_ERROR=%d", soerr); close(fd); return nil; }
     }
+
+    // ★ 关键：connect 用的非阻塞模式必须立刻清掉。
+    // 否则下面 recv() 在无数据时立即返回 -1/EAGAIN，while 循环直接退出，
+    // buf 为空 -> 返回 nil -> 面板永远判定「socket 无响应」并回退文件。
+    // 这正是 0.0.40 每次请求都失败的唯一原因。
+    fcntl(fd, F_SETFL, flags);
 
     struct timeval rto; rto.tv_sec = (long)timeout; rto.tv_usec = 0;
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rto, sizeof(rto));
@@ -251,8 +260,12 @@ static NSString *MPSocketHTTPGet(NSString *host, int port, NSString *pathAndQuer
     while ((n = recv(fd, tmp, sizeof(tmp), 0)) > 0) {
         [buf appendBytes:tmp length:(NSUInteger)n];
     }
+    int recvErrno = (n < 0) ? errno : 0;
     close(fd);
-    if (buf.length == 0) return nil;
+    if (buf.length == 0) {
+        MPApiLog(@"socket 未收到数据 recv=%zd errno=%d", n, recvErrno);
+        return nil;
+    }
 
     NSString *resp = [[NSString alloc] initWithData:buf encoding:NSUTF8StringEncoding];
     if (!resp) resp = [[NSString alloc] initWithData:buf encoding:NSISOLatin1StringEncoding];

@@ -1380,6 +1380,8 @@ static NSString *MPFmtTokens(long v) {
 
 #pragma mark - 设置面板
 
+@class MPUpdCard;   // A46-3：更新进度卡片，定义在 @implementation 之前
+
 @interface MagpieRootListController : PSListController
 @property (nonatomic, copy) NSString *pendingPhase;
 @property (nonatomic, assign) BOOL pendingRestart;
@@ -1414,6 +1416,10 @@ static NSString *MPFmtTokens(long v) {
 @property (nonatomic, assign) BOOL updateChecking;
 @property (nonatomic, assign) BOOL updateNoNewFlash;
 @property (nonatomic, assign) BOOL updateFailedFlash;
+// A46-3：一键更新引擎
+@property (nonatomic, strong) MPUpdCard *updCard;
+@property (nonatomic, assign) BOOL updPolling;
+@property (nonatomic, copy) NSString *updPhase;
 @property (nonatomic, copy) NSString *pluginVersionCache;
 @end
 
@@ -1469,6 +1475,149 @@ static NSString *MPFmtTokens(long v) {
 - (NSString *)destPathForKey:(NSString *)key;
 - (void)finishRestoreSuccess;
 - (void)rollbackRestore;
+@end
+
+// ──────────────────────────────────────────────────────────────
+// A46-3：更新进度卡片（独立视图，不依赖 UIAlertController 内部布局）
+// 用独立 UIViewController 而不是往 alert 里塞子视图，
+// 避免与系统 alert 的自动布局冲突（那种做法高度会算错）。
+// ──────────────────────────────────────────────────────────────
+@interface MPUpdCard : UIViewController
+@property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UILabel *stepLabel;
+@property (nonatomic, strong) UILabel *detailLabel;
+@property (nonatomic, strong) UIProgressView *bar;
+@property (nonatomic, strong) UIView *card;
+@property (nonatomic, strong) UIButton *closeBtn;
+@property (nonatomic, strong) NSLayoutConstraint *bottomNoBtn;
+@property (nonatomic, strong) NSLayoutConstraint *bottomWithBtn;
+@property (nonatomic, copy) NSString *pendingTitle;   // viewDidLoad 前设的标题先存这里
+@property (nonatomic, copy) void (^onClose)(void);
+- (void)renderPhase:(NSString *)phase detail:(NSString *)detail progress:(CGFloat)p;
+- (void)showResultTitle:(NSString *)title message:(NSString *)msg;
+@end
+
+@implementation MPUpdCard
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.28];
+
+    UIView *card = [[UIView alloc] init];
+    card.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+    card.layer.cornerRadius = 16.0;
+    card.layer.cornerCurve = kCACornerCurveContinuous;
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:card];
+    self.card = card;
+
+    UILabel *t = [[UILabel alloc] init];
+    t.font = [UIFont boldSystemFontOfSize:17.0];
+    t.textAlignment = NSTextAlignmentCenter;
+    t.numberOfLines = 2;
+    t.text = self.pendingTitle.length ? self.pendingTitle : @"更新引擎";
+    t.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:t];
+    self.titleLabel = t;
+
+    UILabel *st = [[UILabel alloc] init];
+    st.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightMedium];
+    st.textAlignment = NSTextAlignmentCenter;
+    st.numberOfLines = 2;
+    st.text = @"正在连接守护进程···";
+    st.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:st];
+    self.stepLabel = st;
+
+    UIProgressView *bar = [[UIProgressView alloc]
+        initWithProgressViewStyle:UIProgressViewStyleDefault];
+    bar.progress = 0.0f;
+    bar.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:bar];
+    self.bar = bar;
+
+    UILabel *d = [[UILabel alloc] init];
+    d.font = [UIFont monospacedDigitSystemFontOfSize:12.0
+                                              weight:UIFontWeightRegular];
+    d.textColor = [UIColor secondaryLabelColor];
+    d.textAlignment = NSTextAlignmentCenter;
+    d.numberOfLines = 4;
+    d.text = @"请勿关闭设置面板";
+    d.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:d];
+    self.detailLabel = d;
+
+    // 完成后才出现的按钮，先藏着
+    UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [btn setTitle:@"完成" forState:UIControlStateNormal];
+    btn.titleLabel.font = [UIFont boldSystemFontOfSize:16.0];
+    btn.translatesAutoresizingMaskIntoConstraints = NO;
+    btn.hidden = YES;
+    [btn addTarget:self action:@selector(closeTapped:)
+  forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:btn];
+    self.closeBtn = btn;
+
+    self.bottomNoBtn = [d.bottomAnchor constraintEqualToAnchor:card.bottomAnchor
+                                                      constant:-20.0];
+    self.bottomWithBtn = [btn.bottomAnchor constraintEqualToAnchor:card.bottomAnchor
+                                                          constant:-16.0];
+
+    CGFloat W = 272.0;
+    [NSLayoutConstraint activateConstraints:@[
+        [card.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [card.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor],
+        [card.widthAnchor constraintEqualToConstant:W],
+
+        [t.topAnchor constraintEqualToAnchor:card.topAnchor constant:20.0],
+        [t.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16.0],
+        [t.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0],
+
+        [st.topAnchor constraintEqualToAnchor:t.bottomAnchor constant:16.0],
+        [st.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16.0],
+        [st.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0],
+
+        [bar.topAnchor constraintEqualToAnchor:st.bottomAnchor constant:14.0],
+        [bar.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:24.0],
+        [bar.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-24.0],
+
+        [d.topAnchor constraintEqualToAnchor:bar.bottomAnchor constant:12.0],
+        [d.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16.0],
+        [d.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0],
+
+        [btn.topAnchor constraintEqualToAnchor:d.bottomAnchor constant:14.0],
+        [btn.centerXAnchor constraintEqualToAnchor:card.centerXAnchor],
+        [btn.heightAnchor constraintEqualToConstant:34.0],
+        [btn.widthAnchor constraintEqualToConstant:96.0],
+    ]];
+    self.bottomNoBtn.active = YES;
+}
+
+- (void)renderPhase:(NSString *)phase detail:(NSString *)detail progress:(CGFloat)p {
+    [self loadViewIfNeeded];
+    self.stepLabel.text = phase ?: @"";
+    self.detailLabel.text = detail ?: @"";
+    [self.bar setProgress:p animated:YES];
+}
+
+- (void)showResultTitle:(NSString *)title message:(NSString *)msg {
+    [self loadViewIfNeeded];
+    self.titleLabel.text = title ?: @"";
+    self.stepLabel.text = msg ?: @"";
+    self.detailLabel.text = @"";
+    [self.bar setProgress:1.0f animated:YES];
+    self.closeBtn.hidden = NO;
+    self.bottomNoBtn.active = NO;
+    self.bottomWithBtn.active = YES;
+}
+
+- (void)closeTapped:(UIButton *)__unused b {
+    void (^cb)(void) = self.onClose;
+    [self dismissViewControllerAnimated:YES completion:^{
+        if (cb) cb();
+    }];
+}
+
 @end
 
 @implementation MagpieRootListController
@@ -2246,7 +2395,9 @@ static NSString *MPFmtTokens(long v) {
 - (void)showUpdateHint {
     NSString *local = [self localVersion];
     NSString *body = [NSString stringWithFormat:
-        @"当前 %@，上游最新 %@。\n\n上游只发 macOS 版，iOS 需要重新移植（改 LC_BUILD_VERSION 平台号 + dylib 路径），不能直接替换。",
+        @"当前 %@，上游最新 %@。\n\n"
+        @"下载约 93 MB，全程自动完成移植、签名与安装。\n"
+        @"更新过程中建议保持面板开启。",
         local, self.latestVersion ?: @"未知"];
     if (self.presentedViewController != nil) {
         [self flashMessage:[NSString stringWithFormat:@"发现新版本 %@", self.latestVersion]];
@@ -2256,13 +2407,191 @@ static NSString *MPFmtTokens(long v) {
         alertControllerWithTitle:[NSString stringWithFormat:@"发现新版本 %@", self.latestVersion ?: @""]
                          message:body
                   preferredStyle:UIAlertControllerStyleAlert];
-    [ac addAction:[UIAlertAction actionWithTitle:@"查看更新说明" style:UIAlertActionStyleDefault
+    __weak typeof(self) wself = self;
+    // A46-3：核心改动 —— 原「查看更新说明」改为「立即更新」
+    [ac addAction:[UIAlertAction actionWithTitle:@"立即更新" style:UIAlertActionStyleDefault
                                         handler:^(UIAlertAction *__unused a) {
-        NSURL *ru = [NSURL URLWithString:@"https://github.com/yetone/magpie/releases"];
-        [[UIApplication sharedApplication] openURL:ru options:@{} completionHandler:nil];
+        [wself beginEngineUpdate];
     }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"稍后" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:ac animated:YES completion:nil];
+}
+
+// ──────────────────────────────────────────────────────────────
+// A46-3：面板内一键更新引擎
+//
+// 依据 roothide entitlements.md：面板(mobile, uid 501)对
+// /usr/share/magpie/bin/ 无写权限，必须「write a daemon to handle it」。
+// 所以这里只做两件事：
+//   1) 往 $R/update.request 写一个请求文件（$R 面板可写）
+//   2) 每 0.5 秒轮询 $R/update.status，把七个阶段渲染成一个弹窗
+// 真正的下载/移植/签名/替换由 magpie-start(root) 调用 magpie-update 完成。
+// ──────────────────────────────────────────────────────────────
+
+- (NSString *)updPathOf:(NSString *)name {
+    return [MP_ROOT stringByAppendingPathComponent:name];
+}
+
+- (void)beginEngineUpdate {
+    NSString *req = [self updPathOf:@"update.request"];
+    NSString *sta = [self updPathOf:@"update.status"];
+
+    // 清掉上一次的状态，避免弹窗一开就显示旧进度
+    [[NSFileManager defaultManager] removeItemAtPath:sta error:NULL];
+
+    NSDictionary *d = @{@"action": @"update",
+                        @"target": self.latestVersion ?: @""};
+    NSData *j = [NSJSONSerialization dataWithJSONObject:d options:0 error:NULL];
+    BOOL ok = [j writeToFile:req atomically:YES];
+    if (ok) {
+        [[NSFileManager defaultManager]
+            setAttributes:@{NSFilePosixPermissions: @0666}
+             ofItemAtPath:req error:NULL];
+    }
+    if (!ok) {
+        [self flashMessage:@"无法写入更新请求（权限不足）"];
+        return;
+    }
+
+    self.updPolling = YES;
+    self.updPhase = @"";
+    [self showUpdateProgress];
+    [self pollUpdateStatus:0];
+}
+
+- (void)showUpdateProgress {
+    MPUpdCard *vc = [[MPUpdCard alloc] init];
+    vc.modalPresentationStyle = UIModalPresentationOverFullScreen;
+    vc.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
+    // 此时 view 还没加载，直接设 titleLabel 会被丢掉，必须先存到 pendingTitle
+    vc.pendingTitle = [NSString stringWithFormat:@"更新引擎 %@",
+                       self.latestVersion ?: @""];
+    self.updCard = vc;
+    [self presentViewController:vc animated:YES completion:nil];
+}
+
+- (void)pollUpdateStatus:(NSInteger)tick {
+    if (!self.updPolling) return;
+    __weak typeof(self) wself = self;
+
+    // 首次给守护进程 1 秒接手时间，之后 0.5 秒一轮
+    double wait = (tick == 0) ? 1.0 : 0.5;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (!wself.updPolling) return;
+
+        NSString *sta = [wself updPathOf:@"update.status"];
+        NSData *d = [NSData dataWithContentsOfFile:sta];
+        NSDictionary *s = nil;
+        if (d.length) {
+            id o = [NSJSONSerialization JSONObjectWithData:d options:0 error:NULL];
+            if ([o isKindOfClass:[NSDictionary class]]) s = o;
+        }
+        if (![s isKindOfClass:[NSDictionary class]]) {
+            // 守护进程还没写状态；超过 20 秒判定为没接手
+            if (tick > 40) {
+                [wself finishUpdateWithTitle:@"更新失败"
+                                     message:@"守护进程未响应，请确认服务已启动。"];
+                return;
+            }
+            [wself pollUpdateStatus:tick + 1];
+            return;
+        }
+
+        NSString *ph = s[@"phase"] ?: @"";
+        if ([ph isEqualToString:@"done"]) {
+            NSString *msg = [NSString stringWithFormat:
+                @"引擎已升级到 %@\n服务正在重启，约 5 秒后可用。",
+                s[@"version"] ?: @""];
+            [wself finishUpdateWithTitle:@"更新完成" message:msg];
+            return;
+        }
+        if ([ph isEqualToString:@"uptodate"]) {
+            NSString *msg = [NSString stringWithFormat:
+                @"当前已是最新版本 %@。", s[@"version"] ?: @""];
+            [wself finishUpdateWithTitle:@"无需更新" message:msg];
+            return;
+        }
+        if ([ph isEqualToString:@"failed"]) {
+            NSString *msg = [NSString stringWithFormat:
+                @"%@\n\n旧版本未受影响，服务继续可用。",
+                s[@"error"] ?: @"未知错误"];
+            [wself finishUpdateWithTitle:@"更新失败" message:msg];
+            return;
+        }
+
+        [wself renderUpdateStatus:s];
+        [wself pollUpdateStatus:tick + 1];
+    });
+}
+
+- (void)renderUpdateStatus:(NSDictionary *)s {
+    NSString *ph = s[@"phase"] ?: @"";
+    NSString *status = nil;
+    NSString *detail = nil;
+    CGFloat prog = 0.0f;
+
+    if ([ph isEqualToString:@"checking"]) {
+        status = @"① 检查上游版本";
+        detail = @"正在读取 usemagpie.ai";
+        prog = 0.08f;
+    } else if ([ph isEqualToString:@"downloading"]) {
+        long long got = [s[@"got"] longLongValue];
+        long long total = [s[@"total"] longLongValue];
+        long long sp = [s[@"speed"] longLongValue];
+        long long eta = [s[@"eta"] longLongValue];
+        status = @"② 下载引擎";
+        if (total > 0) {
+            prog = 0.10f + 0.55f * (float)((double)got / (double)total);
+            detail = [NSString stringWithFormat:
+                @"%.1f / %.1f MB · %.1f MB/s · 剩余 %lld 秒",
+                got / 1048576.0, total / 1048576.0,
+                sp / 1048576.0, eta];
+        } else {
+            prog = 0.12f;
+            detail = @"正在获取文件大小···";
+        }
+    } else if ([ph isEqualToString:@"patching"]) {
+        status = @"③ 移植为 iOS 版";
+        detail = @"改平台号 + 两个框架路径";
+        prog = 0.70f;
+    } else if ([ph isEqualToString:@"signing"]) {
+        status = @"④ 签名";
+        detail = @"ldid 重签（11 项权限）";
+        prog = 0.82f;
+    } else if ([ph isEqualToString:@"installing"]) {
+        status = @"⑤ 安装";
+        detail = @"备份旧版 → 原子替换";
+        prog = 0.94f;
+    } else {
+        status = @"准备中···";
+        detail = @"";
+        prog = 0.03f;
+    }
+
+    self.updPhase = ph;
+    [self.updCard renderPhase:status detail:detail progress:prog];
+}
+
+- (void)finishUpdateWithTitle:(NSString *)title message:(NSString *)msg {
+    self.updPolling = NO;
+    self.updPhase = @"";
+    MPUpdCard *vc = self.updCard;
+    if (!vc) {
+        [self flashMessage:msg ?: title];
+        return;
+    }
+    __weak typeof(self) wself = self;
+    vc.onClose = ^{
+        wself.updCard = nil;
+        // 重启后版本号会变，刷新服务行与版本行
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [wself refreshServiceGroup];
+            [wself refreshVersionRow];
+        });
+    };
+    [vc showResultTitle:title message:msg];
 }
 
 - (void)checkUpdateTapped:(UIButton *)__unused b {
@@ -2341,8 +2670,11 @@ static NSString *MPFmtTokens(long v) {
                 });
                 return;
             }
+            // A46-3：原「只能查看说明」改为直接可更新
             NSString *body = [NSString stringWithFormat:
-                @"当前 %@，上游最新 %@。\n\n上游只发 macOS 版，iOS 需要重新移植：改 LC_BUILD_VERSION 平台号 + dylib 路径，不能直接替换。",
+                @"当前 %@，上游最新 %@。\n\n"
+                @"下载约 93 MB，全程自动完成移植、签名与安装。\n"
+                @"更新过程中建议保持面板开启。",
                 local, clean];
             if (wself.presentedViewController != nil) {
                 [wself flashMessage:[NSString stringWithFormat:@"发现新版本 %@", clean]];
@@ -2352,14 +2684,12 @@ static NSString *MPFmtTokens(long v) {
                 alertControllerWithTitle:[NSString stringWithFormat:@"发现新版本 %@", clean]
                                  message:body
                           preferredStyle:UIAlertControllerStyleAlert];
-            [ac addAction:[UIAlertAction actionWithTitle:@"查看更新说明"
+            [ac addAction:[UIAlertAction actionWithTitle:@"立即更新"
                                                    style:UIAlertActionStyleDefault
                                                  handler:^(UIAlertAction *__unused a) {
-                NSURL *ru = [NSURL URLWithString:@"https://github.com/yetone/magpie/releases"];
-                UIApplication *app = [UIApplication sharedApplication];
-                [app openURL:ru options:@{} completionHandler:nil];
+                [wself beginEngineUpdate];
             }]];
-            [ac addAction:[UIAlertAction actionWithTitle:@"知道了"
+            [ac addAction:[UIAlertAction actionWithTitle:@"稍后"
                                                    style:UIAlertActionStyleCancel handler:nil]];
             [wself presentViewController:ac animated:YES completion:nil];
         });

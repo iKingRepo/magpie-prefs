@@ -16,8 +16,13 @@ include $(THEOS_MAKE_PATH)/bundle.mk
 
 internal-stage::
 	# 只保留 PreLoader 入口。
-	# LaunchDaemon plist 与运行时脚本（proxy.py / shim.mjs / magpie-add.mjs）
-	# 全部由 com.ikingrepo.magpie.engine 提供，此处不重复安装，
-	# 否则 dpkg 会报 trying to overwrite 路径冲突。
+	# LaunchDaemon plist 与运行时脚本（proxy.py / shim.mjs / magpie-add.mjs /
+	# magpie-start）全部由 com.ikingrepo.magpie.engine 提供，此处不重复安装，
+	# 否则 dpkg 会报 trying to overwrite 路径冲突，且会造成版本分叉。
 	$(ECHO_NOTHING)mkdir -p $(THEOS_STAGING_DIR)/Library/PreferenceLoader/Preferences$(ECHO_END)
 	$(ECHO_NOTHING)cp Resources/Magpie.plist $(THEOS_STAGING_DIR)/Library/PreferenceLoader/Preferences/Magpie.plist$(ECHO_END)
+	# 硬门禁：面板 bundle 内绝不允许出现引擎运行时文件（防 Resources 误混入）
+	$(ECHO_NOTHING)rm -f $(THEOS_STAGING_DIR)/Library/PreferenceBundles/MagpiePrefs.bundle/magpie-start \
+		$(THEOS_STAGING_DIR)/Library/PreferenceBundles/MagpiePrefs.bundle/proxy.py \
+		$(THEOS_STAGING_DIR)/Library/PreferenceBundles/MagpiePrefs.bundle/shim.mjs \
+		$(THEOS_STAGING_DIR)/Library/PreferenceBundles/MagpiePrefs.bundle/magpie-add.mjs$(ECHO_END)

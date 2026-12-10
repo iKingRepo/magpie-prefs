@@ -49,6 +49,11 @@ FORBIDDEN = [
     'var/jb/usr/share/magpie/etc/magpie-add.mjs',
     'var/jb/usr/share/magpie/etc/magpie-start',
     'var/jb/usr/share/magpie/bin/magpie',
+    # 面板 bundle 内也不得混入引擎运行时（2026-12-10 重构门禁）
+    'var/jb/Library/PreferenceBundles/MagpiePrefs.bundle/magpie-start',
+    'var/jb/Library/PreferenceBundles/MagpiePrefs.bundle/proxy.py',
+    'var/jb/Library/PreferenceBundles/MagpiePrefs.bundle/shim.mjs',
+    'var/jb/Library/PreferenceBundles/MagpiePrefs.bundle/magpie-add.mjs',
 ]
 
 

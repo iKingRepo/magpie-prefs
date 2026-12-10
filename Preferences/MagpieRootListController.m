@@ -19,34 +19,45 @@
 // 也就是说：本 dylib 所在目录下必然有一个 .jbroot 符号链接指向 jailbreak root。
 // 从它出发拼出 rootfs 绝对路径，SpringBoard 也能读到守护进程写的数据。
 //
-// 解析顺序：
-//   1. 本 dylib 目录/.jbroot/var/mobile/Library/Magpie   （RootHide，官方机制）
-//   2. /var/mobile/Library/Magpie                        （无根 / 普通越狱）
+// 解析顺序（对齐引擎 jbresolve.h 的运行时探测策略，不依赖编译期 scheme）：
+//   1. 扫 /var/containers/Bundle/Application 下的 jbroot 目录
+//      → 命中则 <JB>/var/mobile/Library/Magpie（RootHide）
+//   2. /var/mobile/Library/Magpie（无根 Dopamine / 兜底）
+//
+// 为什么不用 bundleDir/.jbroot：
+//   该软链由 dpkg 或二进制加载时生成，生成时机不确定。
+//   若面板先于软链生成被加载，会误落到 rootfs 路径 → 读不到引擎数据。
+//   直接扫 jbroot 目录没有时序依赖。
 // 结果缓存，只探测一次。
 static NSString *MPResolveRoot(void) {
     static NSString *cached = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         NSFileManager *fm = [NSFileManager defaultManager];
-        NSString *rel = @"var/mobile/Library/Magpie";
+        NSString *rel = @"/var/mobile/Library/Magpie";
+        NSString *appDir = @"/var/containers/Bundle/Application";
 
-        // 1) 官方 .jbroot 机制：从本 dylib 所在 bundle 目录出发
-        NSString *bundleDir = [[NSBundle bundleForClass:NSClassFromString(
-                                @"MagpieRootListController")] bundlePath];
-        if (bundleDir.length) {
-            NSString *cand = [[[bundleDir stringByAppendingPathComponent:@".jbroot"]
-                               stringByAppendingPathComponent:rel]
-                              stringByStandardizingPath];
-            // .jbroot 可能指向 / （隐根已重定向）或 jbroot 真实目录
-            if ([fm fileExistsAtPath:cand]) { cached = cand; return; }
+        // 1) RootHide：扫 jbroot 目录。
+        //    多个残留时取修改时间最新的那个，避免命中旧越狱根。
+        NSArray *entries = [fm contentsOfDirectoryAtPath:appDir error:NULL];
+        NSString *best = nil;
+        NSDate *bestDate = nil;
+        for (NSString *name in entries) {
+            if (![name hasPrefix:@".jbroot"]) continue;
+            NSString *jb = [appDir stringByAppendingPathComponent:name];
+            NSString *cand = [jb stringByAppendingString:rel];
+            if (![fm fileExistsAtPath:cand]) continue;
+            NSDictionary *attr = [fm attributesOfItemAtPath:jb error:NULL];
+            NSDate *d = attr[NSFileModificationDate];
+            if (!best || (d && (!bestDate || [d compare:bestDate] == NSOrderedDescending))) {
+                best = cand;
+                bestDate = d;
+            }
         }
+        if (best) { cached = best; return; }
 
-        // 2) 无根 / 普通越狱：直接就是真实路径
-        NSString *plain = [@"/" stringByAppendingPathComponent:rel];
-        if ([fm fileExistsAtPath:plain]) { cached = plain; return; }
-
-        // 3) 都找不到时仍返回无根路径，让上层逻辑自己处理空状态
-        cached = plain;
+        // 2) 无根 Dopamine / 兜底
+        cached = rel;
     });
     return cached;
 }

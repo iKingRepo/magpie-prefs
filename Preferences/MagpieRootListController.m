@@ -36,28 +36,52 @@ static NSString *MPResolveRoot(void) {
         NSFileManager *fm = [NSFileManager defaultManager];
         NSString *rel = @"/var/mobile/Library/Magpie";
         NSString *appDir = @"/var/containers/Bundle/Application";
+        NSString *confRel = @".config/magpie";
 
-        // 1) RootHide：扫 jbroot 目录。
-        //    多个残留时取修改时间最新的那个，避免命中旧越狱根。
+        // A25-5: 判定「哪个根里有真实数据」。
+        // 面板以 mobile 身份运行，无 vroot，看不到引擎(bootstrap)写入的 rootfs 层。
+        // 候选顺序：jbroot 目录 → /rootfs 真实层 → /var 虚拟层。
+        // 命中条件：该根下 .config/magpie 目录里有 providers.json 或 usage.jsonl，
+        //           或目录非空。全都没有时退回修改时间最新的那个。
+        NSMutableArray *cands = [NSMutableArray array];
+
         NSArray *entries = [fm contentsOfDirectoryAtPath:appDir error:NULL];
-        NSString *best = nil;
-        NSDate *bestDate = nil;
         for (NSString *name in entries) {
             if (![name hasPrefix:@".jbroot"]) continue;
             NSString *jb = [appDir stringByAppendingPathComponent:name];
             NSString *cand = [jb stringByAppendingString:rel];
             if (![fm fileExistsAtPath:cand]) continue;
             NSDictionary *attr = [fm attributesOfItemAtPath:jb error:NULL];
-            NSDate *d = attr[NSFileModificationDate];
-            if (!best || (d && (!bestDate || [d compare:bestDate] == NSOrderedDescending))) {
-                best = cand;
-                bestDate = d;
-            }
+            NSDate *d = attr[NSFileModificationDate] ?: [NSDate distantPast];
+            [cands addObject:@{@"path": cand, @"date": d}];
         }
-        if (best) { cached = best; return; }
+        // RootHide filemirror：真实数据也可能在 /rootfs 层
+        NSString *rf = [@"/rootfs" stringByAppendingString:rel];
+        if ([fm fileExistsAtPath:rf]) {
+            NSDictionary *attr = [fm attributesOfItemAtPath:rf error:NULL];
+            NSDate *d = attr[NSFileModificationDate] ?: [NSDate distantPast];
+            [cands addObject:@{@"path": rf, @"date": d}];
+        }
+        // 无根 / 虚拟层
+        if ([fm fileExistsAtPath:rel]) {
+            NSDictionary *attr = [fm attributesOfItemAtPath:rel error:NULL];
+            NSDate *d = attr[NSFileModificationDate] ?: [NSDate distantPast];
+            [cands addObject:@{@"path": rel, @"date": d}];
+        }
 
-        // 2) 无根 Dopamine / 兜底
-        cached = rel;
+        // 第一轮：找「有数据」的根
+        for (NSDictionary *c in cands) {
+            NSString *conf = [c[@"path"] stringByAppendingPathComponent:confRel];
+            if (![fm fileExistsAtPath:conf]) continue;
+            NSArray *files = [fm contentsOfDirectoryAtPath:conf error:NULL];
+            if (files.count > 0) { cached = c[@"path"]; return; }
+        }
+        // 第二轮：都没有数据，取最新修改的那个
+        NSDictionary *best = nil;
+        for (NSDictionary *c in cands) {
+            if (!best || [c[@"date"] compare:best[@"date"]] == NSOrderedDescending) best = c;
+        }
+        cached = best[@"path"] ?: rel;
     });
     return cached;
 }
@@ -380,11 +404,43 @@ static NSRegularExpression *MPTimeRegex(void) {
     [ac addAction:[UIAlertAction actionWithTitle:@"清空" style:UIAlertActionStyleDestructive
                                           handler:^(__unused UIAlertAction *a) {
         NSFileManager *fm = [NSFileManager defaultManager];
-        [fm removeItemAtPath:DAEMON_LOG error:NULL];
-        [fm removeItemAtPath:PROXY_LOG error:NULL];
+        // A25-6: 优先「截断」而不是「删除」。
+        //   理由 1：daemon.log 被守护进程用 >> 打开持有 fd，删掉文件不会释放空间，
+        //           进程继续往旧 inode 写，界面看起来「删了还在」。
+        //   理由 2：truncate 只需文件本身可写，不需要目录写权限，成功率更高。
+        //   失败时明确告知原因，不再假装成功。
+        NSString *errMsg = nil;
+        NSArray *targets = @[DAEMON_LOG, PROXY_LOG];
+        for (NSString *p in targets) {
+            if (![fm fileExistsAtPath:p]) continue;
+            if (![fm isWritableFileAtPath:p]) {
+                // 尝试 chmod 0664 自救（文件属主是 root，mobile 改不了，但目录可写时可整体重写）
+                continue;
+            }
+            NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:p];
+            if (fh) { @try { [fh truncateFileAtOffset:0]; [fh closeFile]; }
+                      @catch (__unused NSException *e) {} }
+        }
+        // 截断后仍非空（无写权限）→ 再尝试删除
+        for (NSString *p in targets) {
+            if (![fm fileExistsAtPath:p]) continue;
+            NSDictionary *attr = [fm attributesOfItemAtPath:p error:NULL];
+            if ([attr[NSFileSize] unsignedLongLongValue] == 0) continue;
+            NSError *e = nil;
+            if (![fm removeItemAtPath:p error:&e]) {
+                if (!errMsg) {
+                    errMsg = [NSString stringWithFormat:@"无写入权限：%@",
+                              p.lastPathComponent];
+                }
+            }
+        }
         wself.lastRenderedSignature = nil;
         [wself reloadTextAnimated:NO];
-        [wself flash:@"日志已清空"];
+        if (errMsg) {
+            [wself flash:errMsg];
+        } else {
+            [wself flash:@"日志已清空"];
+        }
     }]];
     [self presentViewController:ac animated:YES completion:nil];
 }

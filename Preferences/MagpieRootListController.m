@@ -106,6 +106,47 @@ static BOOL MPWriteAllRoots(NSString *relPath, NSData *data) {
     return any;
 }
 
+// A27: 逐文件选根 —— 不同文件可能落在不同视图里。
+// 实测：RootHide 下 usage.jsonl 可能在 /rootfs（600 root，需先放开权限），
+//       而 daemon.log / status.json 在面板视图。一个根管所有文件必然漏读。
+// 规则：每个文件取「存在 + 可读 + mtime 最新」的候选；5 秒缓存。
+static NSString *MPBestFile(NSString *rel) {
+    static NSObject *lock = nil;
+    static NSMutableDictionary *cache = nil;
+    static NSTimeInterval at = 0;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ lock = [NSObject new]; });
+
+    @synchronized (lock) {
+        NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+        if (!cache || now - at > 5.0) {
+            cache = [NSMutableDictionary dictionary];
+            at = now;
+        }
+        NSString *hit = cache[rel];
+        if (hit) return hit;
+
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSString *best = nil;
+        NSDate *bestDate = nil;
+        for (NSString *root in MPRootCandidates()) {
+            NSString *f = [root stringByAppendingPathComponent:rel];
+            NSDictionary *attr = [fm attributesOfItemAtPath:f error:NULL];
+            if (!attr) continue;
+            if (![fm isReadableFileAtPath:f]) continue;   // 权限不放开的根直接跳过
+            NSDate *d = attr[NSFileModificationDate];
+            if (!d) continue;
+            if (!bestDate || [d compare:bestDate] == NSOrderedDescending) {
+                bestDate = d;
+                best = f;
+            }
+        }
+        if (!best) best = [MPResolveRoot() stringByAppendingPathComponent:rel];
+        cache[rel] = best;
+        return best;
+    }
+}
+
 // 读取时同样在所有根里找，取第一个能读到的
 static NSString *MPReadFirstRoot(NSString *relPath) {
     for (NSString *root in MPRootCandidates()) {
@@ -122,16 +163,16 @@ static NSString *MPReadFirstRoot(NSString *relPath) {
 #define MAGPIE_ROOT   MP_ROOT
 #define FLAG_FILE     [MP_ROOT stringByAppendingPathComponent:@"enabled"]
 #define RESTART_FILE  [MP_ROOT stringByAppendingPathComponent:@"restart"]
-#define STATUS_FILE   [MP_ROOT stringByAppendingPathComponent:@"status.json"]
-#define TZ_MARK_FILE  [MP_ROOT stringByAppendingPathComponent:@"etc/logs_local_since"]
-#define DAEMON_LOG    [MP_ROOT stringByAppendingPathComponent:@"logs/daemon.log"]
-#define PROXY_LOG     [MP_ROOT stringByAppendingPathComponent:@"logs/proxy.log"]
+#define STATUS_FILE   MPBestFile(@"status.json")
+#define TZ_MARK_FILE  MPBestFile(@"etc/logs_local_since")
+#define DAEMON_LOG    MPBestFile(@"logs/daemon.log")
+#define PROXY_LOG     MPBestFile(@"logs/proxy.log")
 // 面板地址只保留基址，key 运行时从 etc/magpie-start 的 export MAGPIE_WEB_KEY= 读取。
 // 之前把 key 写死在宏里，导致用户改密码后「打开面板/复制面板」直接 401。
 #define PANEL_BASE    @"http://127.0.0.1:3430/"
 #define MAX_LINES     600
-#define USAGE_FILE    [MP_ROOT stringByAppendingPathComponent:@".config/magpie/usage.jsonl"]
-#define PROVIDERS_FILE [MP_ROOT stringByAppendingPathComponent:@".config/magpie/providers.json"]
+#define USAGE_FILE    MPBestFile(@".config/magpie/usage.jsonl")
+#define PROVIDERS_FILE MPBestFile(@".config/magpie/providers.json")
 #define CONF_DIR      [MP_ROOT stringByAppendingPathComponent:@".config/magpie"]
 #define BACKUP_DIR    [MP_ROOT stringByAppendingPathComponent:@"backups"]
 #define TOTAL_CACHE_FILE [MP_ROOT stringByAppendingPathComponent:@".prefs-total-cache.json"]
@@ -443,6 +484,7 @@ static NSRegularExpression *MPTimeRegex(void) {
         //   失败时明确告知原因，不再假装成功。
         NSString *errMsg = nil;
         NSMutableArray *targets = [NSMutableArray array];
+        [targets addObject:DAEMON_LOG]; [targets addObject:PROXY_LOG];
         for (NSString *root in MPRootCandidates()) {
             for (NSString *rel in @[@"logs/daemon.log", @"logs/proxy.log"]) {
                 NSString *p = [root stringByAppendingPathComponent:rel];

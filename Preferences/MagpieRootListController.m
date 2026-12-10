@@ -35,68 +35,106 @@
 //   该软链由 dpkg 或二进制加载时生成，生成时机不确定。
 //   若面板先于软链生成被加载，会误落到 rootfs 路径 → 读不到引擎数据。
 //   直接扫 jbroot 目录没有时序依赖。
+// A34-1：静态缓存必须加锁。
+// 崩溃实锤（第二台机 Preferences-2026-12-10-230039.ips）：
+//   free -> __CFStringDeallocate -> _CFRelease -> MPResolveRoot
+//     -> estimateTextForScope: -> startSizing_block_invoke -> _dispatch_worker_thread2
+// 根因：startSizing 一次并发起 3 个后台线程，同时进 MPRootCandidates()，
+// ARC 的 objc_storeStrong(cands, out) 在无锁下并发执行 -> 旧数组被重复 release
+// -> 引用计数错乱 -> double free -> SIGABRT。
+// @autoreleasepool 治不了这个，必须串行化缓存读写。
 static NSArray<NSString *> *MPRootCandidates(void) {
     static NSArray<NSString *> *cands = nil;
     static NSTimeInterval candAt = 0;
+    static NSObject *candLock = nil;
+    static dispatch_once_t candOnce;
+    dispatch_once(&candOnce, ^{ candLock = [NSObject new]; });
+
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
-    if (cands && now - candAt < 30.0) return cands;
+    @synchronized (candLock) {
+        if (cands && now - candAt < 30.0) return cands;
 
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSString *rel = @"/var/mobile/Library/Magpie";
-    NSString *appDir = @"/var/containers/Bundle/Application";
-    NSMutableArray<NSString *> *out = [NSMutableArray array];
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSString *rel = @"/var/mobile/Library/Magpie";
+        NSString *appDir = @"/var/containers/Bundle/Application";
+        NSMutableArray<NSString *> *out = [NSMutableArray array];
 
-    for (NSString *name in [fm contentsOfDirectoryAtPath:appDir error:NULL]) {
-        if (![name hasPrefix:@".jbroot"]) continue;
-        NSString *cand = [[appDir stringByAppendingPathComponent:name]
-                          stringByAppendingString:rel];
-        if ([fm fileExistsAtPath:cand] && ![out containsObject:cand]) [out addObject:cand];
+        for (NSString *name in [fm contentsOfDirectoryAtPath:appDir error:NULL]) {
+            if (![name hasPrefix:@".jbroot"]) continue;
+            NSString *cand = [[appDir stringByAppendingPathComponent:name]
+                              stringByAppendingString:rel];
+            if ([fm fileExistsAtPath:cand] && ![out containsObject:cand]) [out addObject:cand];
+        }
+        NSString *rf = [@"/rootfs" stringByAppendingString:rel];
+        if ([fm fileExistsAtPath:rf] && ![out containsObject:rf]) [out addObject:rf];
+        if ([fm fileExistsAtPath:rel] && ![out containsObject:rel]) [out addObject:rel];
+
+        cands = [out copy];
+        candAt = now;
+        return cands;
     }
-    NSString *rf = [@"/rootfs" stringByAppendingString:rel];
-    if ([fm fileExistsAtPath:rf] && ![out containsObject:rf]) [out addObject:rf];
-    if ([fm fileExistsAtPath:rel] && ![out containsObject:rel]) [out addObject:rel];
-
-    cands = out;
-    candAt = now;
-    return cands;
 }
 
 // A26-1: 只认「正在被写」的根 —— 谁的数据文件 mtime 最新就读谁。
 // 旧实现用 dispatch_once 永久缓存，装包时复制过去的镜像快照会抢先命中；
 // 引擎随后一直写真根，面板却永远读快照 → 统计/日志有数但不动。
 // 现在每 5 秒重新判定一次，根换了自动切，mtime 检测随之触发重解析。
+// A34-2：加锁 + 修正判据。
+// 原判据取「usage.jsonl / daemon.log / status.json 三者 mtime 最新」，
+// 但 status.json 是引擎每 5 秒写一次的心跳，永远最新 —— 于是永远选中它所在的根。
+// 第二台机实测：jbroot 的 status.json 是 23:43（心跳），而真正的数据
+// （rootfs 的 usage.jsonl）是 23:34，结果备份读到了 jbroot 那份冻结在 15:55 的旧快照：
+//   providers.json 备份内 155 B，而真实文件 9,236 B —— 恢复备份等于清空供应商。
+// 现在只用「数据文件」做判据，心跳文件不参与；usage.jsonl 优先（那是真实流量）。
 static NSString *MPResolveRoot(void) {
     static NSString *sel = nil;
     static NSTimeInterval selAt = 0;
+    static NSObject *selLock = nil;
+    static dispatch_once_t selOnce;
+    dispatch_once(&selOnce, ^{ selLock = [NSObject new]; });
+
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
-    if (sel && now - selAt < 5.0 &&
-        [[NSFileManager defaultManager] fileExistsAtPath:sel]) return sel;
+    @synchronized (selLock) {
+        if (sel && now - selAt < 5.0 &&
+            [[NSFileManager defaultManager] fileExistsAtPath:sel]) return sel;
 
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSString *best = nil;
-    NSDate *bestDate = nil;
-    NSString *withConf = nil;
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSString *best = nil;
+        NSDate *bestDate = nil;
+        NSString *withConf = nil;
+        NSArray<NSString *> *cands = MPRootCandidates();
 
-    for (NSString *root in MPRootCandidates()) {
-        NSString *conf = [root stringByAppendingPathComponent:@".config/magpie"];
-        if (!withConf && [fm fileExistsAtPath:conf]) withConf = root;
+        // 判据只看数据文件，status.json 这种心跳文件排除在外。
+        // 顺序即优先级：先比 usage.jsonl，同根再退到 daemon.log 兜底。
+        for (NSString *rel in @[@".config/magpie/usage.jsonl", @"logs/daemon.log"]) {
+            for (NSString *root in cands) {
+                NSString *f = [root stringByAppendingPathComponent:rel];
+                NSDictionary *attr = [fm attributesOfItemAtPath:f error:NULL];
+                if (!attr) continue;
+                if (![fm isReadableFileAtPath:f]) continue;
+                NSDate *d = attr[NSFileModificationDate];
+                if (!d) continue;
+                if (!bestDate || [d compare:bestDate] == NSOrderedDescending) {
+                    bestDate = d;
+                    best = root;
+                }
+            }
+            if (best) break;   // usage.jsonl 有结果就不再降级
+        }
 
-        for (NSString *rel in @[@".config/magpie/usage.jsonl", @"logs/daemon.log", @"status.json"]) {
-            NSDictionary *attr = [fm attributesOfItemAtPath:
-                                  [root stringByAppendingPathComponent:rel] error:NULL];
-            NSDate *d = attr[NSFileModificationDate];
-            if (!d) continue;
-            if (!bestDate || [d compare:bestDate] == NSOrderedDescending) {
-                bestDate = d;
-                best = root;
+        // 没有数据文件时，退回「有配置目录」的根
+        if (!best) {
+            for (NSString *root in cands) {
+                NSString *conf = [root stringByAppendingPathComponent:@".config/magpie"];
+                if ([fm fileExistsAtPath:conf]) { withConf = root; break; }
             }
         }
+        if (!best) best = withConf ?: [cands firstObject]
+                           ?: @"/var/mobile/Library/Magpie";
+        sel = best;
+        selAt = now;
+        return sel;
     }
-    if (!best) best = withConf ?: [MPRootCandidates() firstObject]
-                       ?: @"/var/mobile/Library/Magpie";
-    sel = best;
-    selAt = now;
-    return sel;
 }
 
 // A26-2: 控制文件（enabled / restart）写到所有可写根，
@@ -151,6 +189,60 @@ static NSString *MPBestFile(NSString *rel) {
         if (!best) best = [MPResolveRoot() stringByAppendingPathComponent:rel];
         cache[rel] = best;
         return best;
+    }
+}
+
+// A34-3：备份专用的逐文件选根。
+// 备份不能整目录用一个根 —— 第二台机实测：jbroot 的 .config/magpie 是 15:55 的冻结快照，
+// rootfs 的才是活的（providers.json 9236 B vs 155 B）。整目录选根必然把死数据打进备份。
+// 这里对每个相对路径独立挑「可读 + mtime 最新」的那个根，和 MPBestFile 同策略但不带缓存
+// （备份要拿到当下最真实的快照，不能吃 5 秒缓存）。
+static NSString *MPPathInBestRoot(NSString *relPath) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *best = nil;
+    NSDate *bestDate = nil;
+    for (NSString *root in MPRootCandidates()) {
+        NSString *f = [root stringByAppendingPathComponent:relPath];
+        NSDictionary *attr = [fm attributesOfItemAtPath:f error:NULL];
+        if (!attr) continue;
+        if ([attr[NSFileType] isEqual:NSFileTypeDirectory]) continue;
+        if (![fm isReadableFileAtPath:f]) continue;
+        NSDate *d = attr[NSFileModificationDate];
+        if (!d) continue;
+        if (!bestDate || [d compare:bestDate] == NSOrderedDescending) {
+            bestDate = d;
+            best = f;
+        }
+    }
+    if (best) return best;
+    // 都不存在时回落到主根，让调用方按「不存在」处理
+    return [MPResolveRoot() stringByAppendingPathComponent:relPath];
+}
+
+// 逐文件遍历：对每个子路径独立选根，避免整目录吃到冻结快照
+static void MPCollectFromAllRoots(NSString *relDir,
+                                  BOOL (^skip)(NSString *relPath, BOOL isDir),
+                                  void (^emit)(NSString *fullPath, NSString *relPath)) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+
+    for (NSString *root in MPRootCandidates()) {
+        NSString *base = [root stringByAppendingPathComponent:relDir];
+        NSDirectoryEnumerator *en = [fm enumeratorAtPath:base];
+        for (NSString *rel in en) {
+            NSString *full = [base stringByAppendingPathComponent:rel];
+            BOOL isDir = NO;
+            if (![fm fileExistsAtPath:full isDirectory:&isDir]) continue;
+            if (skip && skip(rel, isDir)) {
+                if (isDir) [en skipDescendants];
+                continue;
+            }
+            if (isDir) continue;
+            if ([seen containsObject:rel]) continue;   // 同名文件只取一次
+            [seen addObject:rel];
+            // 该文件在所有根里挑最新的那份
+            emit(MPPathInBestRoot([relDir stringByAppendingPathComponent:rel]), rel);
+        }
     }
 }
 
@@ -1010,14 +1102,19 @@ static NSString *MPFmtTokens(long v) {
 - (void)startSizing {
     for (NSString *scope in [MPBackupTypeViewController scopes]) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-            NSString *txt = [MPBackupTypeViewController estimateTextForScope:scope];
-            dispatch_async(dispatch_get_main_queue(), ^{
+            // A34-5：后台 GCD 线程默认没有 autorelease pool，
+            // estimateTextForScope 里大量 stringByAppendingPathComponent 等
+            // autorelease 对象无处释放，累积后触发 malloc double-free。
+            @autoreleasepool {
+                NSString *txt = [MPBackupTypeViewController estimateTextForScope:scope];
+                dispatch_async(dispatch_get_main_queue(), ^{
                 self.sizeText[scope] = txt;
                 NSInteger row = [[MPBackupTypeViewController scopes] indexOfObject:scope];
                 NSIndexPath *ip = [NSIndexPath indexPathForRow:row inSection:0];
                 UITableViewCell *c = [self.tableView cellForRowAtIndexPath:ip];
-                if (c) c.detailTextLabel.text = [self subTextForRow:row];
-            });
+                    if (c) c.detailTextLabel.text = [self subTextForRow:row];
+                });
+            }
         });
     }
 }
@@ -1071,17 +1168,15 @@ static NSString *MPFmtTokens(long v) {
 // 备份把每个文件 base64 塞进 JSON，所以体积 = 原始 × 4/3 + 路径开销 + 结构开销。
 // 实测 main 档：base64 129.8KB + key 0.9KB = 130.7KB，实际 130.8KB，误差 0%。
 + (NSString *)estimateTextForScope:(NSString *)scope {
-    NSFileManager *fm = [NSFileManager defaultManager];
     BOOL isMain = [scope isEqualToString:@"main"];
-    NSArray *block = [self blacklistForScope:scope];
+    NSSet *block = [NSSet setWithArray:[self blacklistForScope:scope]];
 
     __block unsigned long long rawBytes = 0, keyBytes = 0;
     __block NSUInteger count = 0;
 
     void (^countFile)(NSString *, NSString *) = ^(NSString *full, NSString *key) {
-        BOOL isDir = NO;
-        if (![fm fileExistsAtPath:full isDirectory:&isDir] || isDir) return;
-        NSDictionary *a = [fm attributesOfItemAtPath:full error:NULL];
+        NSDictionary *a = [[NSFileManager defaultManager] attributesOfItemAtPath:full error:NULL];
+        if (!a) return;
         unsigned long long sz = [a[NSFileSize] unsignedLongLongValue];
         if (sz == 0) return;
         rawBytes += sz;
@@ -1089,34 +1184,25 @@ static NSString *MPFmtTokens(long v) {
         count++;
     };
 
-    // 1) 配置目录（与打包逻辑逐行对齐）
-    if (isMain) {
-        for (NSString *n in [fm contentsOfDirectoryAtPath:CONF_DIR error:NULL] ?: @[]) {
-            if ([block containsObject:n]) continue;
-            if ([n hasSuffix:@".lock"] || [n hasSuffix:@".tmp"]) continue;
-            countFile([CONF_DIR stringByAppendingPathComponent:n], n);
-        }
-    } else {
-        NSDirectoryEnumerator *en = [fm enumeratorAtPath:CONF_DIR];
-        for (NSString *rel in en) {
-            NSString *top = [[rel componentsSeparatedByString:@"/"] firstObject];
-            if ([block containsObject:top]) { [en skipDescendants]; continue; }
-            NSString *base = [rel lastPathComponent];
-            if ([base hasSuffix:@".lock"] || [base hasSuffix:@".tmp"]) continue;
-            countFile([CONF_DIR stringByAppendingPathComponent:rel],
-                      [@".config/magpie" stringByAppendingPathComponent:rel]);
-        }
-    }
+    // A34-7：与 performBackupWithScope 用同一套「逐文件选根」逻辑，
+    // 否则估算和实际必然对不上（旧版整目录选根，读到冻结快照会少算）。
+    BOOL (^skipConf)(NSString *, BOOL) = ^BOOL(NSString *rel, BOOL isDir) {
+        if (isMain && [rel containsString:@"/"]) return YES;
+        NSString *top = [[rel componentsSeparatedByString:@"/"] firstObject];
+        if ([block containsObject:top]) return YES;
+        NSString *base = [rel lastPathComponent];
+        if ([base hasSuffix:@".lock"] || [base hasSuffix:@".tmp"]) return YES;
+        return NO;
+    };
+    MPCollectFromAllRoots(@".config/magpie", skipConf, ^(NSString *full, NSString *rel) {
+        countFile(full, [@".config/magpie" stringByAppendingPathComponent:rel]);
+    });
 
-    // 2) 插件代码
     if (!isMain) {
         for (NSString *dir in @[@"plugins-src", @"node_modules"]) {
-            NSString *abs = [MAGPIE_ROOT stringByAppendingPathComponent:dir];
-            NSDirectoryEnumerator *en = [fm enumeratorAtPath:abs];
-            for (NSString *rel in en) {
-                countFile([abs stringByAppendingPathComponent:rel],
-                          [dir stringByAppendingPathComponent:rel]);
-            }
+            MPCollectFromAllRoots(dir, nil, ^(NSString *full, NSString *rel) {
+                countFile(full, [dir stringByAppendingPathComponent:rel]);
+            });
         }
     }
 
@@ -1937,17 +2023,19 @@ static NSString *MPFmtTokens(long v) {
     self.statsReloading = YES;
     __weak typeof(self) wself = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        NSDictionary *st = [wself parseTodayStats];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (st) {
-                wself.statsCache = st;
-                wself.statsAt = [[NSDate date] timeIntervalSince1970];
-                wself.statsSource = st[@"source"];
-            }
-            wself.statsReloading = NO;
-            [wself applyStatsColors];
-            [wself refreshStatsHeader];
-        });
+        @autoreleasepool {          // A34-5：后台线程必须有 pool，否则 autorelease 对象泄漏
+            NSDictionary *st = [wself parseTodayStats];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (st) {
+                    wself.statsCache = st;
+                    wself.statsAt = [[NSDate date] timeIntervalSince1970];
+                    wself.statsSource = st[@"source"];
+                }
+                wself.statsReloading = NO;
+                [wself applyStatsColors];
+                [wself refreshStatsHeader];
+            });
+        }
     });
 }
 
@@ -2228,6 +2316,7 @@ static NSString *MPFmtTokens(long v) {
         self.totalLoading = YES;
         __weak typeof(self) wself = self;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            @autoreleasepool {      // A34-5：后台线程必须有 pool
             NSDictionary *st = [wself computeTotalStats];
             dispatch_async(dispatch_get_main_queue(), ^{
                 wself.totalCache = st;
@@ -2239,6 +2328,7 @@ static NSString *MPFmtTokens(long v) {
                     [wself applyStatsColors];  // 下一轮 runloop 再补一次，覆盖刚上屏的 cell
                 });
             });
+            }
         });
     }
     NSDictionary *c = self.totalCache;
@@ -2407,9 +2497,13 @@ static NSString *MPFmtTokens(long v) {
 #pragma mark 备份
 
 - (NSArray<NSString *> *)backupCritical {
+    // A34-6：只保留「每个装了 Magpie 的设备都必然存在」的文件。
+    // 移除 gateway.json —— 它是运行时状态（{"addr","pid","started"}），
+    //   每次网关启动都重写，本机实测 125 B；第二台机压根没有。备份它毫无意义。
+    // 移除 trae-session-salt —— 装过 Trae 插件才生成的随机盐，第二台机没装 Trae 就没有。
+    // 把可选文件当必选项，就会对着正常设备报「缺 2 个关键项」。
     return @[@"providers.json", @"plugin-auth.json", @"logins.json", @"plugins.json",
-             @"plugins.yml", @"settings.json", @"gateway.json", @"cli-identity.json",
-             @"install-id", @"trae-session-salt"];
+             @"plugins.yml", @"settings.json", @"cli-identity.json", @"install-id"];
 }
 
 - (NSArray<NSString *> *)backupBlacklistForScope:(NSString *)scope {
@@ -2483,39 +2577,44 @@ static NSString *MPFmtTokens(long v) {
 
     __weak typeof(self) wself = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+      @autoreleasepool {        // A34-5：备份整目录遍历，autorelease 对象极多，必须有 pool
         NSFileManager *fm = [NSFileManager defaultManager];
         NSMutableDictionary *files = [NSMutableDictionary dictionary];
-        NSArray *block = [wself backupBlacklistForScope:scope];
+        NSSet *block = [NSSet setWithArray:[wself backupBlacklistForScope:scope]];
         BOOL isMain = [scope isEqualToString:@"main"];
 
-        // 1) 配置目录
-        if (isMain) {
-            for (NSString *n in [fm contentsOfDirectoryAtPath:CONF_DIR error:NULL] ?: @[]) {
-                if ([block containsObject:n]) continue;
-                if ([n hasSuffix:@".lock"] || [n hasSuffix:@".tmp"]) continue;
-                [wself addFileAtPath:[CONF_DIR stringByAppendingPathComponent:n] key:n to:files];
-            }
-        } else {
-            NSDirectoryEnumerator *en = [fm enumeratorAtPath:CONF_DIR];
-            for (NSString *rel in en) {
-                NSString *top = [[rel componentsSeparatedByString:@"/"] firstObject];
-                if ([block containsObject:top]) { [en skipDescendants]; continue; }
-                NSString *base = [rel lastPathComponent];
-                if ([base hasSuffix:@".lock"] || [base hasSuffix:@".tmp"]) continue;
-                NSString *key = [@".config/magpie" stringByAppendingPathComponent:rel];
-                [wself addFileAtPath:[CONF_DIR stringByAppendingPathComponent:rel] key:key to:files];
-            }
-        }
+        // 1) 配置目录 —— 逐文件选根（A34-3）。
+        // 整目录选根会吃到冻结快照：第二台机 jbroot 的 .config/magpie 停在 15:55，
+        // providers.json 只有 155 B，而 rootfs 的活文件是 9236 B。
+        // main 档保持「只收顶层文件」的原语义，plugins/full 才递归。
+        // 否则 main 会把 .config/magpie/plugins 下 1.5MB 插件也吞进去，
+        // 三档体积差就失去意义（用户就是靠体积差判断备份类型）。
+        BOOL (^skipConf)(NSString *, BOOL) = ^BOOL(NSString *rel, BOOL isDir) {
+            if (isMain && [rel containsString:@"/"]) return YES;   // main 不递归
+            NSString *top = [[rel componentsSeparatedByString:@"/"] firstObject];
+            if ([block containsObject:top]) return YES;
+            NSString *base = [rel lastPathComponent];
+            if ([base hasSuffix:@".lock"] || [base hasSuffix:@".tmp"]) return YES;
+            return NO;
+        };
+        MPCollectFromAllRoots(@".config/magpie", skipConf, ^(NSString *full, NSString *rel) {
+            [wself addFileAtPath:full
+                             key:[@".config/magpie" stringByAppendingPathComponent:rel]
+                              to:files];
+        });
 
-        // 2) 插件代码
+        // 2) 插件代码 —— A34-4：补上真实安装目录。
+        // 实测第二台机插件在 .config/magpie/plugins/node_modules/@magpie-community/，
+        // 而根目录的 plugins-src 与 node_modules 都是空目录（0 文件）。
+        // 原来只扫那两个空目录，所以「插件备份」只比「主要备份」大 462 字节，等于没备。
+        // .config/magpie 已由上面第 1 步逐文件收进，这里只补根目录下的两处。
         if (!isMain) {
             for (NSString *dir in @[@"plugins-src", @"node_modules"]) {
-                NSString *abs = [MAGPIE_ROOT stringByAppendingPathComponent:dir];
-                NSDirectoryEnumerator *en = [fm enumeratorAtPath:abs];
-                for (NSString *rel in en) {
-                    NSString *key = [dir stringByAppendingPathComponent:rel];
-                    [wself addFileAtPath:[abs stringByAppendingPathComponent:rel] key:key to:files];
-                }
+                MPCollectFromAllRoots(dir, nil, ^(NSString *full, NSString *rel) {
+                    [wself addFileAtPath:full
+                                     key:[dir stringByAppendingPathComponent:rel]
+                                      to:files];
+                });
             }
         }
 
@@ -2549,15 +2648,18 @@ static NSString *MPFmtTokens(long v) {
                 if (!ok) {
                     [wself flashMessage:@"备份失败，检查存储空间"];
                 } else if (missing.count) {
+                    // A34-6：列出具体文件名，不再只说「缺 N 个」。
+                    // 只报数量的话，用户和开发者都无法判断是真丢数据还是清单写错。
                     [wself flashMessage:[NSString stringWithFormat:
-                        @"已备份 %lu 个文件，但缺 %lu 个关键项", (unsigned long)count,
-                        (unsigned long)missing.count]];
+                        @"已备份 %lu 个文件 · 缺：%@", (unsigned long)count,
+                        [missing componentsJoinedByString:@"、"]]];
                 } else {
                     [wself flashMessage:[NSString stringWithFormat:
                         @"已备份 %lu 个文件", (unsigned long)count]];
                 }
             }];
         });
+      }
     });
 }
 

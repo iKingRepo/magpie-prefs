@@ -44,7 +44,19 @@ jobs:
           # Theos 的 rootless scheme 固定写 Architecture: iphoneos-arm64，
           # 隐根设备（dpkg 报 iphoneos-arm64e）装不上，这里按输入覆盖。
           # 二进制本身是 fat（ARCHS = arm64 arm64e），无需重编。
-          sed -i '' "s/^Architecture: .*/Architecture: ${PKG_ARCH}/" Preferences/control
+          # 直接整行重写（不依赖 sed 的 ^ 锚点在 BSD/macOS 下的行为），写完立刻回读
+          python3 - "$PKG_ARCH" <<'PY'
+          import sys, re
+          want = sys.argv[1]
+          p = 'Preferences/control'
+          s = open(p).read()
+          if re.search(r'^Architecture:.*$', s, re.M):
+              s = re.sub(r'^Architecture:.*$', 'Architecture: ' + want, s, flags=re.M)
+          else:
+              s = s.rstrip('\n') + '\nArchitecture: ' + want + '\n'
+          open(p, 'w').write(s)
+          print('control Architecture rewritten ->', want)
+          PY
           grep '^Architecture:' Preferences/control
           make -C Preferences clean package messages=yes 2>&1 | tee build.log
 
@@ -62,6 +74,39 @@ jobs:
           DEB=$(ls Preferences/packages/*.deb | head -1)
           echo "deb: $DEB"
           python3 tools/verify_deb.py "$DEB" --expect-root-plist
+
+      # 硬门禁：产物架构必须等于本次请求的架构。
+      # 实测 0.0.43~0.0.46 全部产成 iphoneos-arm64，装到 arm64e 设备上要靠
+      # dpkg --force-architecture 才过得去 —— 说明 sed 改 control 没生效或被覆盖。
+      # 这里直接从 deb 里读 control，不一致就整条构建失败，杜绝再漏出去。
+      - name: Assert package architecture
+        run: |
+          set -euxo pipefail
+          DEB=$(ls Preferences/packages/*.deb | head -1)
+          python3 - "$DEB" "$PKG_ARCH" <<'PY'
+          import sys, tarfile, io
+          deb, want = sys.argv[1], sys.argv[2]
+          data = open(deb, 'rb').read()
+          # ar 容器：!<arch>\n + 60 字节头 + 内容
+          assert data[:8] == b'!<arch>\n', 'not an ar archive'
+          off, control = 8, None
+          while off + 60 <= len(data):
+              hdr = data[off:off+60]
+              name = hdr[0:16].decode().strip()
+              size = int(hdr[48:58].decode().strip())
+              body = data[off+60:off+60+size]
+              if name.startswith('control.tar'):
+                  with tarfile.open(fileobj=io.BytesIO(body)) as tf:
+                      for m in tf.getmembers():
+                          if m.name.lstrip('./') == 'control':
+                              control = tf.extractfile(m).read().decode()
+              off += 60 + size + (size % 2)
+          assert control, 'control file not found in deb'
+          arch = [l.split(':',1)[1].strip() for l in control.splitlines()
+                  if l.startswith('Architecture:')][0]
+          print('deb Architecture =', arch, '| expected =', want)
+          assert arch == want, 'ARCH MISMATCH: got %s want %s' % (arch, want)
+          PY
 
       - name: Pack bundle for direct install
         run: |

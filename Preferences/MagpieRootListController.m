@@ -195,41 +195,37 @@ static NSString *MPWebKeyCached(void) {
     return cached;
 }
 
-// 同步 GET（超时 2 秒）。**只允许从后台队列调用**，绝不在主线程调，
-// 否则引擎挂掉时会把 UI 卡住 2 秒。
+// 同步 GET（超时 2 秒）。**只允许从后台队列调用**，绝不在主线程调。
+//
+// A28 修正（实测依据）：
+//   1. 引擎的 Cookie 名固定为 magpie_web_3431，值就是 webKey 本身，
+//      实测可直接构造 "magpie_web_3431=<key>" 请求 /api/* 返回 200，
+//      省掉 GET /?k= 的 303 往返，少一个失败点。
+//   2. 面板 Info.plist 必须带 NSAppTransportSecurity（ATS），
+//      否则 iOS 默认拦截 http://127.0.0.1 明文请求，NSURLSession 直接失败，
+//      代码会静默退回文件通道 —— 这正是 0.0.38 显示「· 文件」的原因。
 static id MPAPIGet(NSString *path) {
     NSString *base = @"http://127.0.0.1:3431";
-    NSString *key = MPWebKeyCached();
+    NSString *key  = MPWebKeyCached();
+    if (!key.length) return nil;
+
     NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
     cfg.timeoutIntervalForRequest = 2.0;
     cfg.timeoutIntervalForResource = 3.0;
     cfg.HTTPShouldSetCookies = NO;
+    cfg.HTTPCookieAcceptPolicy = NSHTTPCookieAcceptPolicyNever;
+    cfg.requestCachePolicy = NSURLRequestReloadIgnoringLocalAndRemoteCacheData;
     NSURLSession *sess = [NSURLSession sessionWithConfiguration:cfg];
-
-    __block NSString *cookie = nil;
-    __block id result = nil;
-    __block dispatch_semaphore_t sem;
-
-    NSString *esc = [key stringByAddingPercentEncodingWithAllowedCharacters:
-                     [NSCharacterSet URLQueryAllowedCharacterSet]] ?: key;
-    NSString *authURL = [NSString stringWithFormat:@"%@/?k=%@", base, esc];
-    sem = dispatch_semaphore_create(0);
-    [[sess dataTaskWithURL:[NSURL URLWithString:authURL]
-        completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
-            if ([r isKindOfClass:[NSHTTPURLResponse class]]) {
-                NSString *sc = [(NSHTTPURLResponse *)r allHeaderFields][@"Set-Cookie"];
-                if (sc.length) cookie = [sc componentsSeparatedByString:@";"].firstObject;
-            }
-            dispatch_semaphore_signal(sem);
-        }] resume];
-    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC));
-    if (!cookie.length) { [sess finishTasksAndInvalidate]; return nil; }
 
     NSMutableURLRequest *rq = [NSMutableURLRequest requestWithURL:
                                [NSURL URLWithString:[base stringByAppendingString:path]]];
     rq.timeoutInterval = 3.0;
-    [rq setValue:cookie forHTTPHeaderField:@"Cookie"];
-    sem = dispatch_semaphore_create(0);
+    rq.cachePolicy = NSURLRequestReloadIgnoringLocalAndRemoteCacheData;
+    [rq setValue:[NSString stringWithFormat:@"magpie_web_3431=%@", key]
+        forHTTPHeaderField:@"Cookie"];
+
+    __block id result = nil;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
     [[sess dataTaskWithRequest:rq
         completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
             if (d.length) {

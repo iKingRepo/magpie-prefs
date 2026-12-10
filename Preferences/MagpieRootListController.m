@@ -3084,18 +3084,30 @@ static NSString *MPFmtTokens(long v) {
     long retried = [c[@"retried"] longValue];     // A39-1
     long canceled = [c[@"canceled"] longValue];
 
+    // A40-1：两种口径的语义不同，必须在 meta 里说清，否则 103 与 1231 会让人以为出错。
+    //  API 口径：按逻辑请求合并，只算最终仍失败（一次请求重试 3 次后成功 → 0 次失败）
+    //  文件口径：逐行统计，含重试链中被重试掉的中间失败
+    BOOL fromFile = (self.statsMode == 1);
+
     NSMutableArray *ov = [NSMutableArray array];
-    [ov addObject:@{@"name": @"总请求", @"meta": @"全部历史记录",
+    // A40-3：文件口径的「总请求」是行数，API 口径是逻辑请求数，同样要标明
+    [ov addObject:@{@"name": @"总请求",
+                    @"meta": fromFile ? @"全部历史记录（逐次尝试行数）" : @"全部历史记录",
                     @"value": [NSString stringWithFormat:@"%@ 次", MPFmtCount(req)]}];
     [ov addObject:@{@"name": @"成功 / 失败",
-                    @"meta": err ? @"存在失败请求" : @"全部成功",
+                    @"meta": err == 0 ? @"全部成功"
+                                      : (fromFile ? @"逐次尝试失败（含重试中间态）"
+                                                  : @"存在失败请求（最终失败）"),
                     @"value": err ? [NSString stringWithFormat:@"%@ / %@ 次",
                                      MPFmtCount(req - err), MPFmtCount(err)]
                                   : [NSString stringWithFormat:@"%@ / 0 次", MPFmtCount(req)]}];
     // A39-2：与今日弹窗 showUsageDetail 对齐，把 API 已给的 retried/canceled 露出来
     if (retried > 0 || canceled > 0) {
+        // A40-2：文件口径按行数 tries>1 计数，同一逻辑请求多次重试会被重复计，
+        // 所以数字比 API 口径偏大（实测 546 vs 487），meta 里标明口径。
         [ov addObject:@{@"name": @"重试 / 取消",
-                        @"meta": @"重试过的请求 / 主动中断",
+                        @"meta": fromFile ? @"逐次尝试的重试行 / 主动中断"
+                                          : @"重试过的请求 / 主动中断",
                         @"value": [NSString stringWithFormat:@"%@ / %@ 次",
                                    MPFmtCount(retried), MPFmtCount(canceled)]}];
     }

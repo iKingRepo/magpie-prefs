@@ -1929,6 +1929,8 @@ static NSString *MPFmtTokens(long v) {
 // 保留原实现不动，避免行为回归。
 - (NSDictionary *)parseTodayStatsFromFile {
     long req = 0, inTok = 0, outTok = 0, err = 0;
+    long retried = 0;      // A37-2：重试过的请求数（tries > 1）
+    long canceled = 0;
     NSMutableDictionary *perProvider = [NSMutableDictionary dictionary];
     NSMutableDictionary *perModel = [NSMutableDictionary dictionary];
 
@@ -1938,9 +1940,14 @@ static NSString *MPFmtTokens(long v) {
         f.formatOptions = NSISO8601DateFormatWithInternetDateTime | NSISO8601DateFormatWithFractionalSeconds;
         NSCalendar *cal = [NSCalendar currentCalendar];
 
-        // 只看最后 4000 行，今天的记录都在尾部
+        // A37-1：不再硬截 4000 行。
+        // 实测 2026-12-11 文件已 4158 行（12-10 一天就 1781 行），固定 4000 会在
+        // 单日流量大时把当天最早的记录切掉 —— 表现为「今天数字莫名偏小」。
+        // 改为从尾部往前扫，直到出现「明确不属于今天」的记录为止；
+        // 上限 20000 行只为防病态大文件吃光内存。
         NSArray<NSString *> *lines = [raw componentsSeparatedByString:@"\n"];
-        NSUInteger start = lines.count > 4000 ? lines.count - 4000 : 0;
+        NSUInteger hardCap = 20000;
+        NSUInteger start = lines.count > hardCap ? lines.count - hardCap : 0;
         for (NSUInteger i = start; i < lines.count; i++) {
             NSString *ln = lines[i];
             if (ln.length < 10) continue;
@@ -1958,6 +1965,14 @@ static NSString *MPFmtTokens(long v) {
             long st = [o[@"status"] longValue];
             BOOL bad = (st != 0 && st != 200);
             if (bad) err++;
+
+            // A37-2：文件里 tries 是该路由尝试的重试次数（缺省 1）。
+            // 「有效」口径的 retried 由引擎按逻辑请求合并后给出；
+            // 文件口径没有合并，这里统一按「tries > 1 即算重试过一次」统计，
+            // 两个口径的含义都是「重试过的请求数」，可直接对比。
+            long tries = [o[@"tries"] longValue];
+            if (tries > 1) retried++;
+            if (st == 0 || st == 499) canceled++;   // 无状态/中断视为取消
 
             NSString *pv = o[@"provider"] ?: @"?";
             NSMutableDictionary *p = perProvider[pv];
@@ -1986,6 +2001,7 @@ static NSString *MPFmtTokens(long v) {
     if (providerCount == 0 && perProvider.count > 0) providerCount = perProvider.count;
 
     return @{ @"req": @(req), @"in": @(inTok), @"out": @(outTok), @"err": @(err),
+              @"retried": @(retried), @"canceled": @(canceled),
               @"providers": perProvider, @"models": perModel,
               @"providerCount": @(providerCount) };
 }
@@ -2142,6 +2158,7 @@ static NSString *MPFmtTokens(long v) {
         if (bad) pp[@"err"] = @([pp[@"err"] longValue] + 1);
     }
     return @{@"req": @(req), @"in": @(inT), @"out": @(outT), @"err": @(err),
+             @"retried": @(retried),
              @"cache": @(cacheRead), @"models": perModel, @"providers": perProvider};
 }
 

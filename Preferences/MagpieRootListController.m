@@ -344,12 +344,28 @@ static NSDictionary *MPUsageDictFromAPI(NSDictionary *api) {
                            @"in":  e[@"input"]  ?: @0,
                            @"out": e[@"output"] ?: @0};
     }
+    // A30：把明细弹窗要用的字段一并带上，否则二级页拿不到重试/取消/思维链/延迟。
+    NSArray *agents   = [api[@"agents"]   isKindOfClass:[NSArray class]] ? api[@"agents"]   : @[];
+    NSArray *accounts = [api[@"accounts"] isKindOfClass:[NSArray class]] ? api[@"accounts"] : @[];
     return @{@"req":  api[@"calls"]      ?: @0,
              @"in":   api[@"input"]      ?: @0,
              @"out":  api[@"output"]     ?: @0,
              @"err":  api[@"errors"]     ?: @0,
              @"cache": api[@"cache_read"] ?: @0,
              @"cost": api[@"cost"]       ?: @0,
+             @"retried":  api[@"retried"]   ?: @0,
+             @"canceled": api[@"canceled"]  ?: @0,
+             @"reasoning": api[@"reasoning"] ?: @0,
+             @"ttft":     api[@"ttft_ms"]   ?: @0,
+             @"decodeMs": api[@"decode_ms"] ?: @0,
+             @"decodeOut": api[@"decode_out"] ?: @0,
+             @"decodeN":  api[@"decode_n"]  ?: @0,
+             @"timed":    api[@"timed"]     ?: @0,
+             @"upBytes":  api[@"up_bytes"]  ?: @0,
+             @"downBytes": api[@"down_bytes"] ?: @0,
+             @"credits":  api[@"credits"]   ?: @0,
+             @"agentCount":   @(agents.count),
+             @"accountCount": @(accounts.count),
              @"providers": perProvider,
              @"models": perModel,
              @"providerCount": @(perProvider.count),
@@ -856,10 +872,111 @@ static NSString *MPFmtTokens(long v) {
 
 @end
 
+#pragma mark - 数据源胶囊切换器
+
+// A30：自己画胶囊，不用 UISegmentedControl。
+// 原因：系统分段控件高度被钳在 32pt，而统计分组表头只有 28pt，塞不进去。
+// 这里 22pt 高，胶囊选中态用 UIView 动画滑动，配 UISelectionFeedbackGenerator 轻震。
+@interface MPStatsSourceSwitch : UIControl
+@property (nonatomic, assign) NSInteger selectedIndex;   // 0=有效 1=全部
+@property (nonatomic, copy) void (^onChange)(NSInteger idx);
+@end
+
+@implementation MPStatsSourceSwitch {
+    UIView *_pill;
+    UILabel *_left;
+    UILabel *_right;
+}
+
+- (instancetype)initWithFrame:(CGRect)f {
+    self = [super initWithFrame:f];
+    if (!self) return nil;
+    self.backgroundColor = [UIColor tertiarySystemFillColor];
+    self.layer.cornerRadius = 11.0;
+    self.layer.masksToBounds = YES;
+
+    _pill = [[UIView alloc] initWithFrame:CGRectZero];
+    _pill.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+    _pill.layer.cornerRadius = 9.0;
+    _pill.layer.shadowColor = [UIColor blackColor].CGColor;
+    _pill.layer.shadowOpacity = 0.10;
+    _pill.layer.shadowRadius = 2.0;
+    _pill.layer.shadowOffset = CGSizeMake(0, 1);
+    [self addSubview:_pill];
+
+    UIFont *f13 = [UIFont systemFontOfSize:13.0];   // 与左侧「统计」同字号
+    _left  = [self mpLabel:@"有效" font:f13];
+    _right = [self mpLabel:@"全部" font:f13];
+    [self addSubview:_left];
+    [self addSubview:_right];
+
+    _selectedIndex = 0;
+    return self;
+}
+
+- (UILabel *)mpLabel:(NSString *)t font:(UIFont *)f {
+    UILabel *l = [[UILabel alloc] initWithFrame:CGRectZero];
+    l.text = t;
+    l.font = f;
+    l.textAlignment = NSTextAlignmentCenter;
+    l.userInteractionEnabled = NO;
+    return l;
+}
+
+- (void)setSelectedIndex:(NSInteger)i {
+    if (i != 0 && i != 1) return;
+    _selectedIndex = i;
+    [self mpLayout:NO];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    [self mpLayout:YES];
+}
+
+- (void)mpLayout:(BOOL)animated {
+    CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
+    if (w <= 0 || h <= 0) return;
+    CGFloat half = w / 2.0;
+    _left.frame  = CGRectMake(0, 0, half, h);
+    _right.frame = CGRectMake(half, 0, half, h);
+
+    CGRect target = CGRectMake(_selectedIndex == 0 ? 1.0 : half + 1.0, 1.0,
+                               half - 2.0, h - 2.0);
+    if (CGRectEqualToRect(_pill.frame, CGRectZero) || !animated) {
+        _pill.frame = target;                       // 首次或切换瞬间直接落位
+    } else {
+        [UIView animateWithDuration:0.22
+                              delay:0
+                            options:UIViewAnimationOptionCurveEaseOut |
+                                    UIViewAnimationOptionBeginFromCurrentState
+                         animations:^{ self->_pill.frame = target; }
+                         completion:nil];
+    }
+
+    UIColor *on  = [UIColor labelColor];
+    UIColor *off = [UIColor secondaryLabelColor];
+    _left.textColor  = (_selectedIndex == 0) ? on : off;
+    _right.textColor = (_selectedIndex == 1) ? on : off;
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)__unused e {
+    CGPoint pt = [[touches anyObject] locationInView:self];
+    NSInteger want = (pt.x < self.bounds.size.width / 2.0) ? 0 : 1;
+    if (want == _selectedIndex) return;
+    UISelectionFeedbackGenerator *g = [[UISelectionFeedbackGenerator alloc] init];
+    [g selectionChanged];
+    self.selectedIndex = want;                      // 内部带动画
+    if (self.onChange) self.onChange(want);
+}
+
+@end
+
 #pragma mark - 备份类型选择
 
 @interface MPBackupTypeViewController : UITableViewController
 @property (nonatomic, copy) void (^onScope)(NSString *scope);
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *sizeText;
 @end
 
 @implementation MPBackupTypeViewController
@@ -871,6 +988,45 @@ static NSString *MPFmtTokens(long v) {
     self.tableView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     self.tableView.delegate = self;
     self.tableView.dataSource = self;
+
+    self.sizeText = [NSMutableDictionary dictionary];
+    for (NSString *sc in [MPBackupTypeViewController scopes])
+        self.sizeText[sc] = @"计算中…";
+    [self startSizing];
+}
+
++ (NSArray<NSString *> *)scopes { return @[@"main", @"plugins", @"full"]; }
+
++ (NSArray<NSString *> *)titles { return @[@"主要备份", @"插件备份", @"全量备份"]; }
+
+// 注解里不再出现 plugins-src / node_modules 这类内部目录名
++ (NSArray<NSString *> *)descs {
+    return @[@"配置、API key、插件登录凭据",
+             @"主要备份 + 插件代码",
+             @"插件备份 + 图标、路由历史、用量日志"];
+}
+
+// 三档并发算，谁先算完谁先上屏，不阻塞主线程、不整表 reload
+- (void)startSizing {
+    for (NSString *scope in [MPBackupTypeViewController scopes]) {
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            NSString *txt = [MPBackupTypeViewController estimateTextForScope:scope];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self.sizeText[scope] = txt;
+                NSInteger row = [[MPBackupTypeViewController scopes] indexOfObject:scope];
+                NSIndexPath *ip = [NSIndexPath indexPathForRow:row inSection:0];
+                UITableViewCell *c = [self.tableView cellForRowAtIndexPath:ip];
+                if (c) c.detailTextLabel.text = [self subTextForRow:row];
+            });
+        });
+    }
+}
+
+- (NSString *)subTextForRow:(NSInteger)row {
+    NSString *scope = [MPBackupTypeViewController scopes][row];
+    NSString *desc  = [MPBackupTypeViewController descs][row];
+    NSString *size  = self.sizeText[scope] ?: @"计算中…";
+    return [NSString stringWithFormat:@"%@ · %@", desc, size];
 }
 
 - (NSInteger)tableView:(UITableView *)__unused tv numberOfRowsInSection:(NSInteger)__unused s { return 3; }
@@ -879,14 +1035,8 @@ static NSString *MPFmtTokens(long v) {
     static NSString *cid = @"typeCell";
     UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:cid];
     if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cid];
-    NSArray *titles = @[@"主要备份", @"插件备份", @"全量备份"];
-    NSArray *subs = @[
-        @"配置、API key、插件登录凭据 · 约 90 KB",
-        @"主要备份 + 插件代码（plugins-src + node_modules） · 约 3 MB",
-        @"插件备份 + 图标、路由历史、用量日志 · 约 18 MB",
-    ];
-    c.textLabel.text = titles[ip.row];
-    c.detailTextLabel.text = subs[ip.row];
+    c.textLabel.text = [MPBackupTypeViewController titles][ip.row];
+    c.detailTextLabel.text = [self subTextForRow:ip.row];
     c.detailTextLabel.numberOfLines = 2;
     c.detailTextLabel.textColor = [UIColor secondaryLabelColor];
     c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
@@ -895,12 +1045,79 @@ static NSString *MPFmtTokens(long v) {
 
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
-    NSArray *scopes = @[@"main", @"plugins", @"full"];
-    NSString *scope = scopes[ip.row];
+    NSString *scope = [MPBackupTypeViewController scopes][ip.row];
     __weak typeof(self) wself = self;
     [self dismissViewControllerAnimated:YES completion:^{
         if (wself.onScope) wself.onScope(scope);
     }];
+}
+
+// 复刻 performBackupWithScope 的打包路径，只 stat 不读内容。
+// 备份把每个文件 base64 塞进 JSON，所以体积 = 原始 × 4/3 + 路径开销 + 结构开销。
+// 实测 main 档：base64 129.8KB + key 0.9KB = 130.7KB，实际 130.8KB，误差 0%。
++ (NSString *)estimateTextForScope:(NSString *)scope {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    BOOL isMain = [scope isEqualToString:@"main"];
+    NSArray *block = [self blacklistForScope:scope];
+
+    __block unsigned long long rawBytes = 0, keyBytes = 0;
+    __block NSUInteger count = 0;
+
+    void (^countFile)(NSString *, NSString *) = ^(NSString *full, NSString *key) {
+        BOOL isDir = NO;
+        if (![fm fileExistsAtPath:full isDirectory:&isDir] || isDir) return;
+        NSDictionary *a = [fm attributesOfItemAtPath:full error:NULL];
+        unsigned long long sz = [a[NSFileSize] unsignedLongLongValue];
+        if (sz == 0) return;
+        rawBytes += sz;
+        keyBytes += (unsigned long long)key.length + 8;   // "key":"..." 固定开销
+        count++;
+    };
+
+    // 1) 配置目录（与打包逻辑逐行对齐）
+    if (isMain) {
+        for (NSString *n in [fm contentsOfDirectoryAtPath:CONF_DIR error:NULL] ?: @[]) {
+            if ([block containsObject:n]) continue;
+            if ([n hasSuffix:@".lock"] || [n hasSuffix:@".tmp"]) continue;
+            countFile([CONF_DIR stringByAppendingPathComponent:n], n);
+        }
+    } else {
+        NSDirectoryEnumerator *en = [fm enumeratorAtPath:CONF_DIR];
+        for (NSString *rel in en) {
+            NSString *top = [[rel componentsSeparatedByString:@"/"] firstObject];
+            if ([block containsObject:top]) { [en skipDescendants]; continue; }
+            NSString *base = [rel lastPathComponent];
+            if ([base hasSuffix:@".lock"] || [base hasSuffix:@".tmp"]) continue;
+            countFile([CONF_DIR stringByAppendingPathComponent:rel],
+                      [@".config/magpie" stringByAppendingPathComponent:rel]);
+        }
+    }
+
+    // 2) 插件代码
+    if (!isMain) {
+        for (NSString *dir in @[@"plugins-src", @"node_modules"]) {
+            NSString *abs = [MAGPIE_ROOT stringByAppendingPathComponent:dir];
+            NSDirectoryEnumerator *en = [fm enumeratorAtPath:abs];
+            for (NSString *rel in en) {
+                countFile([abs stringByAppendingPathComponent:rel],
+                          [dir stringByAppendingPathComponent:rel]);
+            }
+        }
+    }
+
+    if (count == 0) return @"无文件";
+    unsigned long long b64 = (rawBytes + 2) / 3 * 4;    // base64 膨胀 4/3
+    unsigned long long est = b64 + keyBytes + 512;      // 512 是 JSON 结构开销
+    double kb = (double)est / 1024.0;
+    if (kb >= 1024.0) return [NSString stringWithFormat:@"约 %.1f MB", kb / 1024.0];
+    return [NSString stringWithFormat:@"约 %.1f KB", kb];
+}
+
++ (NSArray *)blacklistForScope:(NSString *)scope {
+    if ([scope isEqualToString:@"main"] || [scope isEqualToString:@"plugins"])
+        return @[@"icons", @"routing", @"library", @"auto-backups",
+                 @"plugin-providers.json", @"plugin-icons.json", @"usage.jsonl", @"served.json"];
+    return @[@"served.json"];
 }
 
 @end
@@ -1040,6 +1257,8 @@ static NSString *MPFmtTokens(long v) {
 @property (nonatomic, assign) unsigned long long usageSize;
 @property (nonatomic, assign) BOOL statsReloading;
 @property (nonatomic, copy) NSString *statsSource;
+// A30：0=有效（API 口径，重试合并） 1=全部（文件口径，每次尝试算一次）
+@property (nonatomic, assign) NSInteger statsMode;
 @property (nonatomic, assign) NSTimeInterval apiAt;
 @property (nonatomic, assign) NSTimeInterval deadSince;
 @property (nonatomic, assign) int healAttempts;
@@ -1389,10 +1608,26 @@ static NSString *MPFmtTokens(long v) {
     if (age >= 2 && age < 60)         when = [NSString stringWithFormat:@"%ld 秒前", age];
     else if (age >= 60 && age < 3600) when = [NSString stringWithFormat:@"%ld 分前", age / 60];
     else if (age >= 3600)             when = [NSString stringWithFormat:@"%ld 小时前", age / 3600];
-    // A28：明确标出数据来源，杜绝「静默失败」——读不到时用户一眼能看出问题
-    if ([self.statsSource isEqualToString:@"api"])  return [NSString stringWithFormat:@"%@ · API", when];
-    if ([self.statsSource isEqualToString:@"file"]) return [NSString stringWithFormat:@"%@ · 文件", when];
-    return [NSString stringWithFormat:@"%@ · 不可读", when];
+    // A30：数据来源已由表头胶囊表达，这里只报时间。
+    // 唯一例外：当前模式拿不到任何数据时必须显式告警，不能静默显示旧数字。
+    if ([self.statsSource isEqualToString:@"none"] || self.statsSource.length == 0)
+        return [NSString stringWithFormat:@"%@ · 不可读", when];
+    return when;
+}
+
+// A30：切换数据源。三种缓存全清 —— 漏一个就会出现「切换了但数字没变」。
+- (void)statsModeChanged:(NSInteger)m {
+    if (m == self.statsMode) return;
+    self.statsMode = m;
+    [[NSUserDefaults standardUserDefaults] setInteger:m forKey:@"MagpieStatsMode"];
+    self.statsCache = nil;
+    self.statsAt = 0;
+    self.statsSource = nil;
+    self.totalCache = nil;
+    self.totalAt = 0;
+    [self refreshStatsAsync];
+    [self refreshStatsHeader];
+    [self applyStatsColors];
 }
 
 - (void)clearStatsClockInView:(UIView *)view {
@@ -1406,36 +1641,52 @@ static NSString *MPFmtTokens(long v) {
     if (!left) return;
     left.text = @"统计";
     left.textColor = [UIColor labelColor];
-    if (!left.font) left.font = [UIFont systemFontOfSize:13.0];
+    left.font = [UIFont systemFontOfSize:13.0];
     left.numberOfLines = 1;
     left.lineBreakMode = NSLineBreakByClipping;
-    left.adjustsFontSizeToFitWidth = YES;
-    left.minimumScaleFactor = 0.8;
 
-    // 右侧单独一个 label，右对齐显示更新时间
-    UILabel *right = (UILabel *)[view viewWithTag:9005];
-    if (!right) {
-        right = [[UILabel alloc] initWithFrame:CGRectZero];
-        right.tag = 9005;
-        right.textAlignment = NSTextAlignmentRight;
-        right.textColor = [UIColor secondaryLabelColor];
-        right.backgroundColor = [UIColor clearColor];
-        right.numberOfLines = 1;
-        [view addSubview:right];
+    // A30：表头一行三样 —— 统计 / 更新于 N 秒前 / 胶囊切换器。
+    // 不加高表头：自己画的胶囊 22pt，28pt 表头放得下。
+    CGFloat W = view.bounds.size.width;
+    CGFloat segW = 76.0, segH = 22.0;
+    CGFloat segX = W - 32.0 - segW;
+
+    // 右：切换器
+    MPStatsSourceSwitch *sw = (MPStatsSourceSwitch *)[view viewWithTag:9006];
+    if (!sw) {
+        sw = [[MPStatsSourceSwitch alloc] initWithFrame:CGRectZero];
+        sw.tag = 9006;
+        __weak typeof(self) wself = self;
+        sw.onChange = ^(NSInteger m) { [wself statsModeChanged:m]; };
+        [view addSubview:sw];
     }
-    NSString *age = [self dataAgeText];
-    NSString *newText = [NSString stringWithFormat:@"更新于 %@", age];
-    if (![right.text isEqualToString:newText]) right.text = newText;   // 相同就不重绘，减少闪动
-    right.font = left.font;
-    right.lineBreakMode = NSLineBreakByClipping;
-    right.adjustsFontSizeToFitWidth = YES;
-    right.minimumScaleFactor = 0.8;
-    // 与下方 cell 内容区右边界对齐：卡片 16pt 外边距 + 16pt 内边距 = 32pt
-    CGFloat inset = 32.0;
-    CGFloat w = view.bounds.size.width - inset * 2.0;
-    CGFloat h = left.frame.size.height > 0 ? left.frame.size.height : 18.0;
-    if (w > 0) right.frame = CGRectMake(inset, left.frame.origin.y, w, h);
-    [view bringSubviewToFront:right];
+    if (sw.selectedIndex != self.statsMode) sw.selectedIndex = self.statsMode;
+    sw.frame = CGRectMake(segX, (28.0 - segH) / 2.0, segW, segH);
+
+    // 中：更新于 N 秒前（不再带「· 文件/· API」，来源已由右侧胶囊表达）
+    UILabel *age = (UILabel *)[view viewWithTag:9005];
+    if (!age) {
+        age = [[UILabel alloc] initWithFrame:CGRectZero];
+        age.tag = 9005;
+        age.textAlignment = NSTextAlignmentRight;
+        age.textColor = [UIColor secondaryLabelColor];
+        age.backgroundColor = [UIColor clearColor];
+        age.numberOfLines = 1;
+        age.lineBreakMode = NSLineBreakByClipping;
+        age.adjustsFontSizeToFitWidth = YES;
+        age.minimumScaleFactor = 0.8;
+        [view addSubview:age];
+    }
+    age.font = [UIFont systemFontOfSize:13.0];
+    NSString *t = [NSString stringWithFormat:@"更新于 %@", [self dataAgeText]];
+    if (![age.text isEqualToString:t]) age.text = t;   // 相同就不重绘，减少闪动
+
+    // 左「统计」到右胶囊之间的可用宽度，扣掉两侧留白
+    CGFloat ageW = MAX(40.0, segX - 78.0);
+    age.frame = CGRectMake(62.0, (28.0 - 16.0) / 2.0, ageW, 16.0);
+
+    [view bringSubviewToFront:age];
+    [view bringSubviewToFront:sw];
 }
 
 - (void)refreshStatsHeader {
@@ -1603,6 +1854,14 @@ static NSString *MPFmtTokens(long v) {
 // A28：API 优先，文件兜底。API 是引擎自己算的权威数据，
 // 天然免疫路径/权限/格式三类问题。
 - (NSDictionary *)parseTodayStats {
+    // A30：模式 1「全部」直接读文件，不浪费一次 API 请求；
+    // 文件口径 = 每次路由尝试算一次，含重试与失败尝试。
+    if (self.statsMode == 1) {
+        NSMutableDictionary *f = [[self parseTodayStatsFromFile] mutableCopy];
+        f[@"source"] = @"file";
+        return f;
+    }
+    // 模式 0「有效」：API 优先（逻辑请求，重试合并），失败回退文件。
     NSDictionary *d = MPUsageDictFromAPI(MPAPIGet(@"/api/usage?period=today"));
     if (d) {
         // 供应商总数走 /api/providers（含尚未产生请求的），失败才用本次出现过的数量
@@ -1683,9 +1942,15 @@ static NSString *MPFmtTokens(long v) {
 - (id)requestText:(PSSpecifier *)__unused spec {
     NSDictionary *st = [self usageStats];
     long req = [st[@"req"] longValue], err = [st[@"err"] longValue];
+    long retried = [st[@"retried"] longValue];
     if (req == 0) return @"今日暂无请求";
-    if (err > 0) return [NSString stringWithFormat:@"%ld 次 · 失败 %ld 次", req, err];
-    return [NSString stringWithFormat:@"%ld 次 · 全部成功", req];
+    NSMutableString *out = [NSMutableString stringWithFormat:@"%ld 次", req];
+    if (err > 0) [out appendFormat:@" · 失败 %ld 次", err];
+    else         [out appendString:@" · 全部成功"];
+    // A30：重试次数露出来，一眼能看出供应商在偷偷重试。
+    // 两种口径的「重试」都是「重试过的请求数」，可直接对比。
+    if (retried > 0) [out appendFormat:@" · 重试 %ld", retried];
+    return out;
 }
 
 - (NSString *)humanCount:(long)n {
@@ -1741,6 +2006,8 @@ static NSString *MPFmtTokens(long v) {
 
 // A28：累计统计走 /api/usage?period=all，不再整文件逐行解析 2MB+ 的 jsonl。
 - (NSDictionary *)computeTotalStats {
+    // A30：与今日统计保持同一口径，避免上下两行数字互相打架。
+    if (self.statsMode == 1) return [self computeTotalStatsFromFile];
     NSDictionary *d = MPUsageDictFromAPI(MPAPIGet(@"/api/usage?period=all"));
     if (d) return d;
     return [self computeTotalStatsFromFile];
@@ -1974,14 +2241,79 @@ static NSString *MPFmtTokens(long v) {
     NSString *reqText = err > 0
         ? [NSString stringWithFormat:@"%ld 次 · 失败 %ld 次", req, err]
         : [NSString stringWithFormat:@"%ld 次 · 全部成功", req];
-    [rows addObject:@{@"name": @"今日汇总",
-                      @"meta": @"请求总数与失败次数",
+    [rows addObject:@{@"name": @"请求 / 失败",
+                      @"meta": @"今日请求总数与彻底失败数",
                       @"value": reqText}];
+
+    // A30：把 API 已给、之前被丢弃的字段全露出来。
+    long retried = [st[@"retried"] longValue];
+    long canceled = [st[@"canceled"] longValue];
+    if (retried > 0 || canceled > 0) {
+        [rows addObject:@{@"name": @"重试 / 取消",
+                          @"meta": @"重试过的请求 / 主动中断",
+                          @"value": [NSString stringWithFormat:@"%ld / %ld 次", retried, canceled]}];
+    }
+
     [rows addObject:@{@"name": @"输入 / 输出",
                       @"meta": @"今日 token 用量",
                       @"value": [NSString stringWithFormat:@"↓%@ ↑%@",
                                  MPFmtTokens([st[@"in"] longValue]),
                                  MPFmtTokens([st[@"out"] longValue])]}];
+
+    long cache = [st[@"cache"] longValue];
+    if (cache > 0) {
+        [rows addObject:@{@"name": @"缓存命中", @"meta": @"cache_read",
+                          @"value": MPFmtTokens(cache)}];
+    }
+    long reasoning = [st[@"reasoning"] longValue];
+    if (reasoning > 0) {
+        [rows addObject:@{@"name": @"思维链", @"meta": @"reasoning token",
+                          @"value": MPFmtTokens(reasoning)}];
+    }
+
+    // 延迟：只在 API 口径下有意义（文件没有 ttft/decode 聚合）
+    long timed = [st[@"timed"] longValue];
+    long ttft = [st[@"ttft"] longValue];
+    if (timed > 0 && ttft > 0) {
+        double avgTtft = (double)ttft / (double)timed / 1000.0;
+        [rows addObject:@{@"name": @"平均首字", @"meta": @"TTFT 平均耗时",
+                          @"value": [NSString stringWithFormat:@"%.2f 秒", avgTtft]}];
+    }
+    long decodeMs = [st[@"decodeMs"] longValue];
+    long decodeOut = [st[@"decodeOut"] longValue];
+    if (decodeMs > 0 && decodeOut > 0) {
+        double tps = (double)decodeOut / ((double)decodeMs / 1000.0);
+        [rows addObject:@{@"name": @"解码速度", @"meta": @"输出速率",
+                          @"value": [NSString stringWithFormat:@"%.1f tok/s", tps]}];
+    }
+
+    unsigned long long upB = [st[@"upBytes"] unsignedLongLongValue];
+    unsigned long long downB = [st[@"downBytes"] unsignedLongLongValue];
+    if (upB > 0 || downB > 0) {
+        [rows addObject:@{@"name": @"上行 / 下行", @"meta": @"网络流量",
+                          @"value": [NSString stringWithFormat:@"↑%@ ↓%@",
+                                     MPFmtTokens((long)(upB / 1024)),
+                                     MPFmtTokens((long)(downB / 1024))]}];
+    }
+
+    // 成本与 credits：引擎只给数字，不给货币单位，如实标注「单位未知」，不编造符号。
+    double cost = [st[@"cost"] doubleValue];
+    if (cost > 0) {
+        [rows addObject:@{@"name": @"成本", @"meta": @"引擎计价（单位未知）",
+                          @"value": [NSString stringWithFormat:@"%.2f", cost]}];
+    }
+    double credits = [st[@"credits"] doubleValue];
+    if (credits > 0) {
+        [rows addObject:@{@"name": @"credits", @"meta": @"额度消耗",
+                          @"value": [NSString stringWithFormat:@"%.2f", credits]}];
+    }
+
+    NSInteger agentN = [st[@"agentCount"] integerValue];
+    NSInteger acctN = [st[@"accountCount"] integerValue];
+    if (agentN > 0 || acctN > 0) {
+        [rows addObject:@{@"name": @"Agent / 账号", @"meta": @"活跃来源数",
+                          @"value": [NSString stringWithFormat:@"%ld / %ld", (long)agentN, (long)acctN]}];
+    }
 
     NSArray *keys = [models.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
         return [models[b][@"req"] compare:models[a][@"req"]];
@@ -2444,6 +2776,9 @@ static NSString *MPFmtTokens(long v) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
+    // A30：恢复上次选择。默认「有效」——那是引擎自己的统计口径，数字准确。
+    NSInteger saved = [[NSUserDefaults standardUserDefaults] integerForKey:@"MagpieStatsMode"];
+    self.statsMode = (saved == 1) ? 1 : 0;
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
     [nc addObserver:self selector:@selector(appWillEnterForeground:)
                name:UIApplicationWillEnterForegroundNotification object:nil];

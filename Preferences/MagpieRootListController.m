@@ -2391,6 +2391,18 @@ static NSArray<NSString *> *mpStepNames(void) {
 
 - (NSString *)currentPhase {
     NSDictionary *st = [self statusDict];
+    if (!st) return @"unknown";
+
+    // A53-2：先看心跳新不新鲜。
+    // 守护每秒写一次 status.json，超过 5 秒没更新说明它已经不在了
+    // （崩溃、被杀、launchd 没拉起来）。这时 status.json 里那个
+    // "running" 是过期快照，绝不能当成「正在运行」显示给用户。
+    NSTimeInterval ts = [st[@"ts"] doubleValue];
+    if (ts > 0) {
+        NSTimeInterval age = [[NSDate date] timeIntervalSince1970] - ts;
+        if (age > 5.0) return @"unresponsive";
+    }
+
     NSString *p = st[@"phase"];
     return p.length ? p : @"unknown";
 }
@@ -2402,6 +2414,7 @@ static NSArray<NSString *> *mpStepNames(void) {
 - (NSString *)phaseChinese:(NSString *)p {
     if ([p isEqualToString:@"running"])    return @"运行中···";
     if ([p isEqualToString:@"starting"])   return @"启动中···";
+    if ([p isEqualToString:@"unresponsive"]) return @"未响应···";
     if ([p isEqualToString:@"stopping"])   return @"停止中···";
     if ([p isEqualToString:@"stopped"])    return @"已停止";
     if ([p isEqualToString:@"restarting"]) return @"重启中···";
@@ -2480,6 +2493,16 @@ static NSArray<NSString *> *mpStepNames(void) {
 
     NSString *ph = [self currentPhase];
     NSString *cn = [self phaseChinese:ph];
+
+    // A53-2：守护心跳断了 —— 把「几秒前」直接摆出来，别再显示假运行中
+    if ([ph isEqualToString:@"unresponsive"]) {
+        NSDictionary *ust = [self statusDict];
+        long uts = [ust[@"ts"] longValue];
+        long uage = uts > 0 ? (long)([[NSDate date] timeIntervalSince1970] - uts) : -1;
+        if (uage >= 0)
+            return [NSString stringWithFormat:@"服务：未响应（心跳停在 %ld 秒前）", uage];
+        return @"服务：未响应";
+    }
     if ([ph isEqualToString:@"stopped"] || [ph isEqualToString:@"unknown"]) {
         // 开关已开但 status.json 还是旧的 stopped：说明守护进程正在拉起（装机/外部重启）
         if ([[self flagValue] isEqualToString:@"1"]) {
@@ -3333,14 +3356,20 @@ static NSArray<NSString *> *mpStepNames(void) {
     // A50-2：从状态文件读真实耗时与失败步骤（failed/done 分支不经过 renderStatus）
     NSInteger elapsedSec = 0;
     NSInteger failStep = 0;
+    NSInteger readySec = 0;
     NSData *sd = [NSData dataWithContentsOfFile:[self updPathOf:@"update.status"]];
     if (sd.length) {
         id o = [NSJSONSerialization JSONObjectWithData:sd options:0 error:NULL];
         if ([o isKindOfClass:[NSDictionary class]]) {
             elapsedSec = [o[@"elapsed"] integerValue];
             failStep = [o[@"step"] integerValue];
+            readySec = [o[@"ready_sec"] integerValue];   // A53-4
         }
     }
+    // A53-4：done 现在代表「端口真的通了」，把就绪耗时如实写出来
+    if (readySec > 0 && msg.length)
+        msg = [msg stringByAppendingFormat:@"\n服务已就绪 · 端口 %d 耗时 %ld 秒",
+               3425, (long)readySec];
     __weak typeof(self) wself = self;
     vc.onClose = ^{
         wself.updCard = nil;
@@ -3365,6 +3394,18 @@ static NSArray<NSString *> *mpStepNames(void) {
 }
 
 - (NSString *)localVersion {
+    // A53-3：优先读「已安装版本」真相文件。
+    // 引擎装完后会立刻写 installed.version，而 status.json 的 version 要等
+    // 网关重启完（10~20 秒）才更新。以前只读 status.json，这段时间面板
+    // 拿旧版本去比最新版，就会一直提示「有新版本」。
+    NSString *f = [MP_ROOT stringByAppendingPathComponent:@"installed.version"];
+    NSString *iv = [NSString stringWithContentsOfFile:f
+                                             encoding:NSUTF8StringEncoding
+                                                error:NULL];
+    iv = [iv stringByTrimmingCharactersInSet:
+          [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (iv.length) return iv;
+
     NSString *v = [self statusDict][@"version"];      // "magpie 0.1.5868"
     if (!v.length) return @"unknown";
     NSArray<NSString *> *parts = [v componentsSeparatedByString:@" "];

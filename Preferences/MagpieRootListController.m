@@ -1510,6 +1510,8 @@ static NSString *MPFmtTokens(long v) {
 @property (nonatomic, strong) UIButton *cancelBtn;
 @property (nonatomic, strong) NSLayoutConstraint *bottomNoBtn;
 @property (nonatomic, strong) NSLayoutConstraint *bottomWithBtn;
+@property (nonatomic, strong) NSLayoutConstraint *btnLeadFull;    // A50：进度页 btn 满宽
+@property (nonatomic, strong) NSLayoutConstraint *btnLeadHalf;    // A50：确认页 btn 右半
 @property (nonatomic, copy) NSString *pendingTitle;
 @property (nonatomic, copy) NSString *pendingSub;
 @property (nonatomic, copy) NSString *fromVer;
@@ -1520,7 +1522,7 @@ static NSString *MPFmtTokens(long v) {
 @property (nonatomic, copy) void (^onConfirm)(void);
 @property (nonatomic, copy) void (^onCancel)(void);
 - (void)renderStatus:(NSDictionary *)s progress:(CGFloat)p;
-- (void)showResultTitle:(NSString *)title message:(NSString *)msg;
+- (void)showResultTitle:(NSString *)title message:(NSString *)msg elapsed:(NSInteger)elapsedSec failStep:(NSInteger)failStep;
 @end
 
 @implementation MPUpdCard
@@ -1824,8 +1826,6 @@ static NSArray<NSString *> *mpStepNames(void) {
     cancel.hidden = YES;
     [cancel addTarget:self action:@selector(cancelTapped:)
      forControlEvents:UIControlEventTouchUpInside];
-    [host addSubview:cancel];
-    self.cancelBtn = cancel;
 
     UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
     [btn setTitle:@"完成" forState:UIControlStateNormal];
@@ -1836,6 +1836,10 @@ static NSArray<NSString *> *mpStepNames(void) {
   forControlEvents:UIControlEventTouchUpInside];
     [host addSubview:btn];
     self.closeBtn = btn;
+
+    // A50-1：cancel 必须后加，保证层级在 btn 之上（旧版先后颠倒 → 点击被 btn 吃掉）
+    [host addSubview:cancel];
+    self.cancelBtn = cancel;
 
     // 两按钮之间的竖线（仅确认页）
     UIView *vsep = [[UIView alloc] init];
@@ -1904,16 +1908,16 @@ static NSArray<NSString *> *mpStepNames(void) {
         [hl.trailingAnchor constraintEqualToAnchor:listWrap.trailingAnchor],
         [hl.heightAnchor constraintEqualToConstant:kRowH],
 
+        // A50-1：btn 的 leading 有两条互斥约束，按模式切换
+        // 进度页：满宽居中（默认）；确认页：右半（与 cancel 平分）
         [btn.topAnchor constraintEqualToAnchor:listWrap.bottomAnchor constant:12.0],
-        [btn.leadingAnchor constraintEqualToAnchor:card.leadingAnchor],
         [btn.trailingAnchor constraintEqualToAnchor:card.trailingAnchor],
         [btn.heightAnchor constraintEqualToConstant:46.0],
 
         [cancel.topAnchor constraintEqualToAnchor:btn.topAnchor],
         [cancel.leadingAnchor constraintEqualToAnchor:card.leadingAnchor],
+        [cancel.trailingAnchor constraintEqualToAnchor:card.centerXAnchor],
         [cancel.heightAnchor constraintEqualToConstant:46.0],
-        [cancel.widthAnchor constraintEqualToAnchor:card.widthAnchor
-                                          multiplier:0.5],
 
         [vsep.leadingAnchor constraintEqualToAnchor:card.centerXAnchor],
         [vsep.topAnchor constraintEqualToAnchor:btn.topAnchor constant:10.0],
@@ -1923,6 +1927,11 @@ static NSArray<NSString *> *mpStepNames(void) {
 
     self.hlTop = [hl.topAnchor constraintEqualToAnchor:listWrap.topAnchor];
     self.hlTop.active = YES;
+
+    // A50-1：btn leading 两条互斥约束。默认满宽（进度页），确认页切右半。
+    self.btnLeadFull = [btn.leadingAnchor constraintEqualToAnchor:card.leadingAnchor];
+    self.btnLeadHalf = [btn.leadingAnchor constraintEqualToAnchor:card.centerXAnchor];
+    self.btnLeadFull.active = YES;
 
     self.fillW = [fill.widthAnchor constraintEqualToConstant:0.0];
     self.fillW.active = YES;
@@ -1953,7 +1962,10 @@ static NSArray<NSString *> *mpStepNames(void) {
     self.bottomNoBtn.active = NO;
     [self.closeBtn.topAnchor constraintEqualToAnchor:self.verLabel.bottomAnchor
                                             constant:20.0].active = YES;
-    [self.closeBtn.leadingAnchor constraintEqualToAnchor:self.card.centerXAnchor].active = YES;
+    // A50-1：切到右半布局。旧版这里又加一条 centerX 约束，
+    // 与满宽约束冲突（iOS 随机破一条），且重复 btnLeadHalf → 按钮布局乱套
+    self.btnLeadFull.active = NO;
+    self.btnLeadHalf.active = YES;
     self.bottomWithBtn.active = YES;
     [self.view layoutIfNeeded];
 }
@@ -2199,8 +2211,14 @@ static NSArray<NSString *> *mpStepNames(void) {
 }
 
 // ══════════ 结果页 ══════════
-- (void)showResultTitle:(NSString *)title message:(NSString *)msg {
+- (void)showResultTitle:(NSString *)title message:(NSString *)msg elapsed:(NSInteger)elapsedSec failStep:(NSInteger)failStep {
     [self loadViewIfNeeded];
+    // A50-2：失败/完成分支不经过 renderStatus，elapsedFinal 一直是 nil，
+    // 于是永远显示「总耗时 --:--」。这里直接用传入的真实秒数。
+    if (elapsedSec > 0) {
+        self.elapsedFinal = [NSString stringWithFormat:@"%02ld:%02ld",
+                             (long)(elapsedSec / 60), (long)(elapsedSec % 60)];
+    }
 
     BOOL ok     = [title rangeOfString:@"完成"].location != NSNotFound;
     BOOL noNeed = [title rangeOfString:@"无需"].location != NSNotFound;
@@ -2215,6 +2233,9 @@ static NSArray<NSString *> *mpStepNames(void) {
     vsep.hidden = YES;
     self.bottomNoBtn.active = NO;
     self.bottomWithBtn.active = YES;
+    // A50-1：结果页只有一个按钮，必须切回满宽居中
+    self.btnLeadHalf.active = NO;
+    self.btnLeadFull.active = YES;
 
     UIColor *accent = fail ? mpColRed() : mpColGreen();
     if (noNeed) accent = mpColPurple();
@@ -2241,13 +2262,23 @@ static NSArray<NSString *> *mpStepNames(void) {
     self.elapsedLabel.font = [UIFont monospacedDigitSystemFontOfSize:12.0
                                                               weight:UIFontWeightSemibold];
 
-    // 五步全部终态
+    // 五步全部终态。A50-2：失败时只有「已完成」的步骤给终值，
+    // 失败步标红，未到的步骤保持灰（旧版全给绿终值，看着像全部成功）
     NSArray<NSString *> *finalMetas = @[self.toVer.length ? self.toVer : @"完成",
                                         @"93.0 MB", @"3 处", @"11 项", @"已重启"];
+    NSInteger fs = (failStep >= 0 && failStep <= 4) ? failStep : 0;
     for (NSInteger i = 0; i < 5; i++) {
-        NSInteger st = 2;
-        if (fail && i == self.lastStep) st = 3;
-        [self setStep:i state:st meta:finalMetas[i]];
+        if (fail) {
+            if (i < fs) {
+                [self setStep:i state:2 meta:finalMetas[i]];
+            } else if (i == fs) {
+                [self setStep:i state:3 meta:@"失败"];
+            } else {
+                [self setStep:i state:0 meta:@""];
+            }
+        } else {
+            [self setStep:i state:2 meta:finalMetas[i]];
+        }
     }
     self.hlView.hidden = YES;
 
@@ -3095,9 +3126,14 @@ static NSArray<NSString *> *mpStepNames(void) {
 - (void)beginEngineUpdate {
     NSString *req = [self updPathOf:@"update.request"];
     NSString *sta = [self updPathOf:@"update.status"];
+    NSString *lock = [self updPathOf:@"update.lock"];
 
-    // 清掉上一次的状态，避免弹窗一开就显示旧进度
-    [[NSFileManager defaultManager] removeItemAtPath:sta error:NULL];
+    // A50-4：有锁说明上一轮还在跑，绝不能删状态文件（否则面板把引擎正在写的文件清掉，
+    // 界面立刻跳到失败）。没锁才清，避免显示上一次的陈旧进度。
+    BOOL running = [[NSFileManager defaultManager] fileExistsAtPath:lock];
+    if (!running) {
+        [[NSFileManager defaultManager] removeItemAtPath:sta error:NULL];
+    }
 
     NSDictionary *d = @{@"action": @"update",
                         @"target": self.latestVersion ?: @""};
@@ -3239,6 +3275,17 @@ static NSArray<NSString *> *mpStepNames(void) {
         [self flashMessage:msg ?: title];
         return;
     }
+    // A50-2：从状态文件读真实耗时与失败步骤（failed/done 分支不经过 renderStatus）
+    NSInteger elapsedSec = 0;
+    NSInteger failStep = 0;
+    NSData *sd = [NSData dataWithContentsOfFile:[self updPathOf:@"update.status"]];
+    if (sd.length) {
+        id o = [NSJSONSerialization JSONObjectWithData:sd options:0 error:NULL];
+        if ([o isKindOfClass:[NSDictionary class]]) {
+            elapsedSec = [o[@"elapsed"] integerValue];
+            failStep = [o[@"step"] integerValue];
+        }
+    }
     __weak typeof(self) wself = self;
     vc.onClose = ^{
         wself.updCard = nil;
@@ -3249,7 +3296,7 @@ static NSArray<NSString *> *mpStepNames(void) {
             [wself refreshVersionRow];
         });
     };
-    [vc showResultTitle:title message:msg];
+    [vc showResultTitle:title message:msg elapsed:elapsedSec failStep:failStep];
 }
 
 - (void)checkUpdateTapped:(UIButton *)__unused b {

@@ -1494,6 +1494,9 @@ static NSString *MPFmtTokens(long v) {
 @property (nonatomic, strong) UILabel *verLabel;
 @property (nonatomic, strong) UILabel *pctLabel;      // 左上百分比
 @property (nonatomic, strong) UILabel *elapsedLabel;  // 右上耗时
+@property (nonatomic, strong) NSDate *localStart;         // A54-3 面板本地秒表起点
+@property (nonatomic, assign) long long realTotal;        // A54-2 真实包大小（字节）
+@property (nonatomic, assign) NSInteger readySec;         // A54-5 引擎测出的端口就绪耗时
 @property (nonatomic, strong) UIView *track;
 @property (nonatomic, strong) UIView *fill;
 @property (nonatomic, strong) NSLayoutConstraint *fillW;
@@ -1539,6 +1542,40 @@ static UIColor *mpColGreen(void)  { return [UIColor colorWithRed:0.188 green:0.8
 static UIColor *mpColRed(void)    { return [UIColor colorWithRed:1.000 green:0.271 blue:0.227 alpha:1]; }
 static UIColor *mpColPurple(void) { return [UIColor colorWithRed:0.749 green:0.353 blue:0.949 alpha:1]; }
 static UIColor *mpColIndigo(void) { return [UIColor colorWithRed:0.369 green:0.361 blue:0.902 alpha:1]; }
+
+// A54-2：真实字节数格式化。旧版结果页写死 "93.0 MB"，跟实际包大小无关。
+static NSString *MPFmtSize(long long b) {
+    if (b <= 0) return @"--";
+    return [NSString stringWithFormat:@"%.1f MB", (double)b / 1048576.0];
+}
+
+// A54-5：真探一次本地端口（300ms 超时）。
+// 注意只用于更新完成时的一次性校验，不做轮询，避免频繁 connect 污染服务端统计。
+static BOOL MPPortOpen(int port) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return NO;
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    struct sockaddr_in a = {0};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(port);
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    BOOL ok = NO;
+    int r = connect(fd, (struct sockaddr *)&a, sizeof(a));
+    if (r == 0) {
+        ok = YES;
+    } else if (errno == EINPROGRESS) {
+        fd_set w; FD_ZERO(&w); FD_SET(fd, &w);
+        struct timeval tv = {0, 300000};
+        if (select(fd + 1, NULL, &w, NULL, &tv) > 0) {
+            int err = 0; socklen_t l = sizeof(err);
+            getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &l);
+            ok = (err == 0);
+        }
+    }
+    close(fd);
+    return ok;
+}
 
 static const CGFloat kRowH  = 36.0;    // 步骤行高
 static const CGFloat kLyrH  = 27.0;    // 明细行高
@@ -2252,7 +2289,16 @@ static NSArray<NSString *> *mpStepNames(void) {
         [self renderSubs:subs atStep:step];
     }
 
-    NSInteger elapsed = [s[@"elapsed"] integerValue];
+    // A54-2：记下真实包大小（下载阶段 total 才有意义）
+    long long rt = [s[@"total"] longLongValue];
+    if (rt > self.realTotal) self.realTotal = rt;
+
+    // A54-3：引擎在测速（约 10 秒）和重连期间不写状态，elapsed 会冻住，
+    // 面板看起来像「数字不动」。这里用本地时钟兜底，取两者较大值。
+    if (!self.localStart) self.localStart = [NSDate date];
+    NSInteger localSec = (NSInteger)[[NSDate date] timeIntervalSinceDate:self.localStart];
+    NSInteger engSec = [s[@"elapsed"] integerValue];
+    NSInteger elapsed = MAX(localSec, engSec);
     self.elapsedFinal = [NSString stringWithFormat:@"%02ld:%02ld",
                          (long)(elapsed / 60), (long)(elapsed % 60)];
     self.elapsedLabel.text = [NSString stringWithFormat:@"已用 %@", self.elapsedFinal];
@@ -2322,7 +2368,7 @@ static NSArray<NSString *> *mpStepNames(void) {
     // 五步全部终态。A50-2：失败时只有「已完成」的步骤给终值，
     // 失败步标红，未到的步骤保持灰（旧版全给绿终值，看着像全部成功）
     NSArray<NSString *> *finalMetas = @[self.toVer.length ? self.toVer : @"完成",
-                                        @"93.0 MB", @"3 处", @"11 项", @"已重启"];
+                                        MPFmtSize(self.realTotal), @"3 处", @"11 项", @"已重启"];
     NSInteger fs = (failStep >= 0 && failStep <= 4) ? failStep : 0;
     for (NSInteger i = 0; i < 5; i++) {
         if (fail) {
@@ -2343,9 +2389,26 @@ static NSArray<NSString *> *mpStepNames(void) {
     for (NSInteger i = 0; i < 5; i++) self.lyricHeights[i].constant = 0.0;
     self.lyricHeights[4].constant = ok ? 66.0 : 0.0;
     if (ok) {
+        // A54-5：这里以前写死 "全部 OPEN"，根本没探过端口。
+        // 现在真连一次三个端口，再拼上引擎 wait_gateway() 实测的就绪耗时。
+        BOOL p25 = MPPortOpen(3425), p30 = MPPortOpen(3430), p31 = MPPortOpen(3431);
+        NSString *portV;
+        if (p25 && p30 && p31) {
+            portV = @"全部 OPEN";
+        } else {
+            NSMutableArray *down = [NSMutableArray array];
+            if (!p25) [down addObject:@"3425"];
+            if (!p30) [down addObject:@"3430"];
+            if (!p31) [down addObject:@"3431"];
+            portV = [NSString stringWithFormat:@"%@ 未响应",
+                     [down componentsJoinedByString:@"/"]];
+        }
+        if (self.readySec > 0) {
+            portV = [portV stringByAppendingFormat:@" · %ld 秒就绪", (long)self.readySec];
+        }
         NSArray *verify = @[
             @{@"k": @"magpie --version", @"v": self.toVer.length ? self.toVer : @"", @"s": @2},
-            @{@"k": @"端口 3425 / 3430 / 3431", @"v": @"全部 OPEN", @"s": @2},
+            @{@"k": @"端口 3425 / 3430 / 3431", @"v": portV, @"s": @2},
         ];
         [self renderSubs:verify atStep:4];
         // 校验结果不滚动
@@ -3178,7 +3241,7 @@ static NSArray<NSString *> *mpStepNames(void) {
     vc.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
     vc.confirmMode = YES;
     vc.pendingTitle = @"发现新版本";
-    vc.pendingSub = @"下载约 93 MB\n全程自动完成移植、签名与安装";
+    vc.pendingSub = @"下载完整引擎包\n全程自动完成移植、签名与安装";
     vc.fromVer = [self localVersion];
     vc.toVer = self.latestVersion ?: @"";
     __weak typeof(self) wself = self;
@@ -3251,6 +3314,7 @@ static NSArray<NSString *> *mpStepNames(void) {
     vc.pendingTitle = @"正在更新引擎";
     vc.fromVer = [self localVersion];
     vc.toVer = self.latestVersion ?: @"";
+    vc.localStart = [NSDate date];   // A54-3：点下去就开始走秒
     self.updCard = vc;
     [self presentViewController:vc animated:YES completion:nil];
 }
@@ -3370,6 +3434,7 @@ static NSArray<NSString *> *mpStepNames(void) {
     if (readySec > 0 && msg.length)
         msg = [msg stringByAppendingFormat:@"\n服务已就绪 · 端口 %d 耗时 %ld 秒",
                3425, (long)readySec];
+    vc.readySec = readySec;
     __weak typeof(self) wself = self;
     vc.onClose = ^{
         wself.updCard = nil;

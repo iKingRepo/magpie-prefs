@@ -3387,11 +3387,14 @@ static NSArray<NSString *> *mpStepNames(void) {
     self.updateFailedFlash = NO;
     [self refreshVersionRow];
 
-    NSURL *u = [NSURL URLWithString:@"https://api.github.com/repos/yetone/magpie/releases/latest"];
+    // A52：必须和引擎用同一个源。引擎从 usemagpie.ai 取版本/地址/sha256，
+    // 面板若查 GitHub（yetone/magpie-releases）会拿到更新的版本号（实测 6202 vs 6200），
+    // 结果就是「面板说有新版本 → 引擎装完 6200 → 面板还提示有新版本」。
+    NSURL *u = [NSURL URLWithString:@"https://usemagpie.ai/api/latest"];
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:u];
-    req.timeoutInterval = 12.0;
-    [req setValue:@"application/vnd.github+json" forHTTPHeaderField:@"Accept"];
-    [req setValue:@"MagpiePrefs" forHTTPHeaderField:@"User-Agent"];
+    req.timeoutInterval = 15.0;
+    [req setValue:@"application/json" forHTTPHeaderField:@"Accept"];
+    [req setValue:@"MagpiePrefs/iOS" forHTTPHeaderField:@"User-Agent"];
 
     __weak typeof(self) wself = self;
     NSURLSessionDataTask *task = [[NSURLSession sharedSession]
@@ -3400,7 +3403,10 @@ static NSArray<NSString *> *mpStepNames(void) {
         NSString *tag = nil;
         if (data) {
             id o = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
-            if ([o isKindOfClass:[NSDictionary class]]) tag = o[@"tag_name"];
+            if ([o isKindOfClass:[NSDictionary class]]) {
+                // A52：usemagpie.ai 返回 {"version":"0.1.6200",...}，兼容旧的 tag_name
+                tag = o[@"version"] ?: o[@"tag_name"];
+            }
         }
         dispatch_async(dispatch_get_main_queue(), ^{
             wself.updateChecking = NO;

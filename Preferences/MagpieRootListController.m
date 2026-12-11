@@ -1512,6 +1512,12 @@ static NSString *MPFmtTokens(long v) {
 @property (nonatomic, strong) NSLayoutConstraint *bottomWithBtn;
 @property (nonatomic, strong) NSLayoutConstraint *btnLeadFull;    // A50：进度页 btn 满宽
 @property (nonatomic, strong) NSLayoutConstraint *btnLeadHalf;    // A50：确认页 btn 右半
+// A50-6：明细行缓存，避免每秒全量重建造成闪烁
+@property (nonatomic, strong) NSMutableArray<NSMutableArray *> *subRows;
+@property (nonatomic, assign) NSInteger subLastAct;
+@property (nonatomic, assign) BOOL stepInited;
+// A50-6：五步状态缓存，避免每秒重复设色设字体
+@property (nonatomic, strong) NSMutableArray<NSNumber *> *stepStates;
 @property (nonatomic, copy) NSString *pendingTitle;
 @property (nonatomic, copy) NSString *pendingSub;
 @property (nonatomic, copy) NSString *fromVer;
@@ -1997,8 +2003,11 @@ static NSArray<NSString *> *mpStepNames(void) {
 // ══════════ 进度 ══════════
 - (void)setProgressValue:(CGFloat)p {
     CGFloat ratio = MAX(0.0, MIN(1.0, p));
+    // A50-6：心跳每秒调一次，进度没变就别再播 0.45s 动画（旧版每秒闪一下）
+    BOOL same = (fabs(self.pendingRatio - ratio) < 0.0015);
     self.pendingRatio = ratio;
     self.pctLabel.text = [NSString stringWithFormat:@"%.0f%%", ratio * 100.0];
+    if (same) return;
     if (self.track.bounds.size.width < 1.0) return;
     self.fillW.constant = self.track.bounds.size.width * ratio;
     [UIView animateWithDuration:0.45
@@ -2023,6 +2032,16 @@ static NSArray<NSString *> *mpStepNames(void) {
         }
     }
     UILabel *mt = self.stepMetas[i];
+
+    // A50-6：心跳每秒调一次，状态和文字都没变就整段跳过，避免每秒重排
+    if (!self.stepStates) {
+        self.stepStates = [NSMutableArray array];
+        for (NSInteger k = 0; k < 5; k++) [self.stepStates addObject:@(-1)];
+    }
+    NSString *mtxt = meta ?: @"";
+    NSInteger prevSt = [self.stepStates[i] integerValue];
+    if (prevSt == st && [mt.text isEqualToString:mtxt]) return;
+    self.stepStates[i] = @(st);
 
     switch (st) {
         case 2:
@@ -2074,8 +2093,15 @@ static NSArray<NSString *> *mpStepNames(void) {
 // 滑块移到第 i 步 + 展开该步歌词窗、收起其它
 - (void)setCurrentStep:(NSInteger)i {
     if (i < 0 || i > 4) return;
+    // A50-6：心跳每秒调一次，步骤没变就完全跳过 ——
+    // 旧版每次重播两段 layoutIfNeeded 动画，肉眼就是明细区一直在闪/抖
+    if (self.stepInited && self.lastStep == i) return;
+    self.stepInited = YES;
     self.lastStep = i;
-    self.hlTop.constant = i * kRowH;
+    self.hlTop.constant = i * (kRowH + 2.0);
+    // A51-3：每行后面都挂着一个 2pt 间距的歌词窗（height=0 时仍占 2pt），
+    // 所以第 i 行真实 y = i*(36+2)=i*38。旧版按 i*36 摆高亮条，
+    // 第 5 行会偏 8pt —— 这就是「五步对不上」的根因。
     [UIView animateWithDuration:0.46
                           delay:0
                         options:UIViewAnimationOptionCurveEaseOut
@@ -2091,31 +2117,68 @@ static NSArray<NSString *> *mpStepNames(void) {
 - (void)renderSubs:(NSArray *)subs atStep:(NSInteger)step {
     if (step < 0 || step >= 5) return;
     UIView *inner = self.lyricInners[step];
-    for (UIView *v in inner.subviews) [v removeFromSuperview];
+    if (!inner) return;
+
+    // A50-6：心跳每秒写一次状态，旧版每次都 removeFromSuperview 全量重建
+    // → 明细区肉眼可见地闪。现在只在「行数变化」时重建，其余只改文字和颜色。
+    if (!self.subRows) {
+        self.subRows = [NSMutableArray array];
+        for (NSInteger k = 0; k < 5; k++) [self.subRows addObject:[NSMutableArray array]];
+    }
+    NSMutableArray *cache = self.subRows[step];
+
+    BOOL needRebuild = ((NSInteger)cache.count != (NSInteger)subs.count);
+    if (needRebuild) {
+        for (UIView *v in inner.subviews) [v removeFromSuperview];
+        [cache removeAllObjects];
+    }
 
     NSInteger actRow = 0;
     CGFloat y = 0.0;
-    for (NSDictionary *d in subs) {
+    UIFont *fN = [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightRegular];
+    UIFont *fA = [UIFont monospacedSystemFontOfSize:11.0 weight:UIFontWeightBold];
+    UIFont *fV = [UIFont monospacedSystemFontOfSize:10.0 weight:UIFontWeightRegular];
+    UIFont *fVB= [UIFont monospacedSystemFontOfSize:10.0 weight:UIFontWeightBold];
+
+    for (NSInteger idx = 0; idx < (NSInteger)subs.count; idx++) {
+        NSDictionary *d = subs[idx];
         NSString *k = d[@"k"] ?: @"";
         NSString *v = d[@"v"] ?: @"";
         NSInteger st = [d[@"s"] integerValue];
 
-        UILabel *lk = [[UILabel alloc] init];
-        lk.text = k;
-        lk.translatesAutoresizingMaskIntoConstraints = NO;
-        lk.lineBreakMode = NSLineBreakByTruncatingTail;
-        [inner addSubview:lk];
+        UILabel *lk = nil;
+        UILabel *lv = nil;
+        if (needRebuild) {
+            lk = [[UILabel alloc] init];
+            lk.translatesAutoresizingMaskIntoConstraints = NO;
+            lk.lineBreakMode = NSLineBreakByTruncatingTail;
+            [inner addSubview:lk];
 
-        UILabel *lv = [[UILabel alloc] init];
-        lv.text = v;
-        lv.textAlignment = NSTextAlignmentRight;
-        lv.translatesAutoresizingMaskIntoConstraints = NO;
-        [inner addSubview:lv];
+            lv = [[UILabel alloc] init];
+            lv.textAlignment = NSTextAlignmentRight;
+            lv.translatesAutoresizingMaskIntoConstraints = NO;
+            [inner addSubview:lv];
 
-        UIFont *fN = [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightRegular];
-        UIFont *fA = [UIFont monospacedSystemFontOfSize:11.0 weight:UIFontWeightBold];
-        UIFont *fV = [UIFont monospacedSystemFontOfSize:10.0 weight:UIFontWeightRegular];
-        UIFont *fVB= [UIFont monospacedSystemFontOfSize:10.0 weight:UIFontWeightBold];
+            [NSLayoutConstraint activateConstraints:@[
+                [lk.leadingAnchor constraintEqualToAnchor:inner.leadingAnchor constant:12.0],
+                [lk.topAnchor constraintEqualToAnchor:inner.topAnchor constant:y],
+                [lk.heightAnchor constraintEqualToConstant:kLyrH],
+
+                [lv.trailingAnchor constraintEqualToAnchor:inner.trailingAnchor constant:-12.0],
+                [lv.centerYAnchor constraintEqualToAnchor:lk.centerYAnchor],
+                [lv.leadingAnchor constraintGreaterThanOrEqualToAnchor:lk.trailingAnchor
+                                                              constant:8.0],
+            ]];
+            [cache addObject:@[lk, lv]];
+        } else {
+            NSArray *pair = cache[idx];
+            lk = pair[0];
+            lv = pair[1];
+        }
+
+        // 文字/颜色只在真的变了才写，避免每秒重绘
+        if (![lk.text isEqualToString:k]) lk.text = k;
+        if (![lv.text isEqualToString:v]) lv.text = v;
 
         if (st == 2) {                      // 完成
             lk.textColor = [[UIColor secondaryLabelColor] colorWithAlphaComponent:1.0];
@@ -2127,7 +2190,7 @@ static NSArray<NSString *> *mpStepNames(void) {
             lk.font = fA;
             lv.textColor = mpColBlue();
             lv.font = fVB;
-            actRow = (NSInteger)[subs indexOfObject:d];
+            actRow = idx;
         } else if (st == 3) {               // 失败
             lk.textColor = mpColRed();
             lk.font = fA;
@@ -2139,37 +2202,29 @@ static NSArray<NSString *> *mpStepNames(void) {
             lv.textColor = [[UIColor labelColor] colorWithAlphaComponent:0.42];
             lv.font = fV;
         }
-
-        [NSLayoutConstraint activateConstraints:@[
-            [lk.leadingAnchor constraintEqualToAnchor:inner.leadingAnchor constant:12.0],
-            [lk.topAnchor constraintEqualToAnchor:inner.topAnchor constant:y],
-            [lk.heightAnchor constraintEqualToConstant:kLyrH],
-
-            [lv.trailingAnchor constraintEqualToAnchor:inner.trailingAnchor constant:-12.0],
-            [lv.centerYAnchor constraintEqualToAnchor:lk.centerYAnchor],
-            [lv.leadingAnchor constraintGreaterThanOrEqualToAnchor:lk.trailingAnchor
-                                                          constant:8.0],
-        ]];
         y += kLyrH;
     }
 
-    // 内部总高（可能少于窗口高）
-    for (NSLayoutConstraint *c in inner.constraints) {
-        if (c.firstAttribute == NSLayoutAttributeHeight &&
-            c.firstItem == inner) {
-            c.active = NO;
+    if (needRebuild) {
+        for (NSLayoutConstraint *c in inner.constraints) {
+            if (c.firstAttribute == NSLayoutAttributeHeight &&
+                c.firstItem == inner) {
+                c.active = NO;
+            }
         }
+        [inner.heightAnchor constraintEqualToConstant:y].active = YES;
     }
-    [inner.heightAnchor constraintEqualToConstant:y].active = YES;
 
-    // 滚动让当前行居中
+    // 滚动让当前行居中。A50-6：当前行没变就不要再播动画，否则每秒抖一下
     CGFloat offset = (kBoxH - kLyrH) / 2.0 - actRow * kLyrH;
-    [UIView animateWithDuration:0.42
-                          delay:0
-                        options:UIViewAnimationOptionCurveEaseOut
-                     animations:^{
-        inner.transform = CGAffineTransformMakeTranslation(0, offset);
-    } completion:nil];
+    if (fabs(inner.transform.ty - offset) > 0.5) {
+        [UIView animateWithDuration:0.42
+                              delay:0
+                            options:UIViewAnimationOptionCurveEaseOut
+                         animations:^{
+            inner.transform = CGAffineTransformMakeTranslation(0, offset);
+        } completion:nil];
+    }
 }
 
 // ══════════ 状态入口 ══════════
@@ -2204,8 +2259,10 @@ static NSArray<NSString *> *mpStepNames(void) {
 
     self.ring.hidden = NO;
     self.iconLabel.text = @"✦";
-    self.verLabel.text = (self.fromVer.length && self.toVer.length)
+    // A50-6：文本没变就不重复赋值（每秒调一次，避免无谓重排）
+    NSString *vl = (self.fromVer.length && self.toVer.length)
         ? [NSString stringWithFormat:@"%@  →  %@", self.fromVer, self.toVer] : @"";
+    if (![self.verLabel.text isEqualToString:vl]) self.verLabel.text = vl;
 
     [self setProgressValue:p];
 }
@@ -3126,14 +3183,11 @@ static NSArray<NSString *> *mpStepNames(void) {
 - (void)beginEngineUpdate {
     NSString *req = [self updPathOf:@"update.request"];
     NSString *sta = [self updPathOf:@"update.status"];
-    NSString *lock = [self updPathOf:@"update.lock"];
 
-    // A50-4：有锁说明上一轮还在跑，绝不能删状态文件（否则面板把引擎正在写的文件清掉，
-    // 界面立刻跳到失败）。没锁才清，避免显示上一次的陈旧进度。
-    BOOL running = [[NSFileManager defaultManager] fileExistsAtPath:lock];
-    if (!running) {
-        [[NSFileManager defaultManager] removeItemAtPath:sta error:NULL];
-    }
+    // A52：触发方式改为 launchd WatchPaths（com.ikingrepo.magpie.updater），
+    // 同一 job 不会被并发拉起，因此面板不再需要锁，也不再判活。
+    // 只清掉上一次的状态，避免弹窗一开就显示旧进度。
+    [[NSFileManager defaultManager] removeItemAtPath:sta error:NULL];
 
     NSDictionary *d = @{@"action": @"update",
                         @"target": self.latestVersion ?: @""};
@@ -3196,10 +3250,11 @@ static NSArray<NSString *> *mpStepNames(void) {
             if ([o isKindOfClass:[NSDictionary class]]) s = o;
         }
         if (![s isKindOfClass:[NSDictionary class]]) {
-            // 守护进程还没写状态；超过 20 秒判定为没接手
-            if (tick > 40) {
+            // A52：WatchPaths 触发是秒级的，正常 1~3 秒内必有状态。
+            // 仍留 200 秒余量，防止系统繁忙时误判（旧值 20 秒太短）。
+            if (tick > 400) {
                 [wself finishUpdateWithTitle:@"更新失败"
-                                     message:@"守护进程未响应，请确认服务已启动。"];
+                                     message:@"更新服务未响应，请确认 Magpie 引擎已启动。"];
                 return;
             }
             [wself pollUpdateStatus:tick + 1];

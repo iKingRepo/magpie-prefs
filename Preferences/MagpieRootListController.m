@@ -3231,16 +3231,6 @@ static NSArray<NSString *> *mpStepNames(void) {
     [self.updCard renderStatus:s progress:prog];
 }
 
-    self.updPhase = ph;
-    // 目标版本一旦拿到就记下来，给卡片显示 "旧 → 新"
-    NSString *v = s[@"version"];
-    if ([v isKindOfClass:[NSString class]] && v.length) {
-        self.updCard.toVer = v;
-    }
-    // A49：把整份状态交给卡片，卡片自己按 step/subs/meta/elapsed 渲染
-    [self.updCard renderStatus:s progress:prog];
-}
-
 - (void)finishUpdateWithTitle:(NSString *)title message:(NSString *)msg {
     self.updPolling = NO;
     self.updPhase = @"";

@@ -1520,11 +1520,11 @@ static NSString *MPFmtTokens(long v) {
 @implementation MPUpdCard
 
 // iOS 系统色
-static UIColor *mpBlue(void)   { return [UIColor colorWithRed:0.039 green:0.518 blue:1.000 alpha:1]; }
-static UIColor *mpGreen(void)  { return [UIColor colorWithRed:0.188 green:0.820 blue:0.345 alpha:1]; }
-static UIColor *mpRed(void)    { return [UIColor colorWithRed:1.000 green:0.271 blue:0.227 alpha:1]; }
-static UIColor *mpPurple(void) { return [UIColor colorWithRed:0.749 green:0.353 blue:0.949 alpha:1]; }
-static UIColor *mpIndigo(void) { return [UIColor colorWithRed:0.369 green:0.361 blue:0.902 alpha:1]; }
+static UIColor *mpColBlue(void)   { return [UIColor colorWithRed:0.039 green:0.518 blue:1.000 alpha:1]; }
+static UIColor *mpColGreen(void)  { return [UIColor colorWithRed:0.188 green:0.820 blue:0.345 alpha:1]; }
+static UIColor *mpColRed(void)    { return [UIColor colorWithRed:1.000 green:0.271 blue:0.227 alpha:1]; }
+static UIColor *mpColPurple(void) { return [UIColor colorWithRed:0.749 green:0.353 blue:0.949 alpha:1]; }
+static UIColor *mpColIndigo(void) { return [UIColor colorWithRed:0.369 green:0.361 blue:0.902 alpha:1]; }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -1552,7 +1552,7 @@ static UIColor *mpIndigo(void) { return [UIColor colorWithRed:0.369 green:0.361 
     iconBox.layer.cornerRadius = 16.0;
     iconBox.layer.cornerCurve = kCACornerCurveContinuous;
     iconBox.translatesAutoresizingMaskIntoConstraints = NO;
-    iconBox.layer.shadowColor = mpIndigo().CGColor;
+    iconBox.layer.shadowColor = mpColIndigo().CGColor;
     iconBox.layer.shadowOpacity = 0.32;
     iconBox.layer.shadowRadius = 10.0;
     iconBox.layer.shadowOffset = CGSizeMake(0, 4);
@@ -1560,7 +1560,7 @@ static UIColor *mpIndigo(void) { return [UIColor colorWithRed:0.369 green:0.361 
     self.iconBox = iconBox;
 
     CAGradientLayer *grad = [CAGradientLayer layer];
-    grad.colors = @[(id)mpIndigo().CGColor, (id)mpPurple().CGColor];
+    grad.colors = @[(id)mpColIndigo().CGColor, (id)mpColPurple().CGColor];
     grad.startPoint = CGPointMake(0.0, 0.0);
     grad.endPoint = CGPointMake(1.0, 1.0);
     grad.cornerRadius = 16.0;
@@ -1580,7 +1580,7 @@ static UIColor *mpIndigo(void) { return [UIColor colorWithRed:0.369 green:0.361 
     UIView *ring = [[UIView alloc] init];
     ring.layer.cornerRadius = 21.0;
     ring.layer.borderWidth = 2.0;
-    ring.layer.borderColor = [mpBlue() colorWithAlphaComponent(0.22)].CGColor;
+    ring.layer.borderColor = [mpColBlue() colorWithAlphaComponent(0.22)].CGColor;
     ring.translatesAutoresizingMaskIntoConstraints = NO;
     ring.hidden = YES;
     [card addSubview:ring];
@@ -1626,7 +1626,7 @@ static UIColor *mpIndigo(void) { return [UIColor colorWithRed:0.369 green:0.361 
     self.track = track;
 
     UIView *fill = [[UIView alloc] init];
-    fill.backgroundColor = mpBlue();
+    fill.backgroundColor = mpColBlue();
     fill.layer.cornerRadius = 3.5;
     fill.translatesAutoresizingMaskIntoConstraints = NO;
     [track addSubview:fill];
@@ -1649,7 +1649,7 @@ static UIColor *mpIndigo(void) { return [UIColor colorWithRed:0.369 green:0.361 
     UILabel *mr = [[UILabel alloc] init];
     mr.font = [UIFont monospacedDigitSystemFontOfSize:11.5
                                                 weight:UIFontWeightSemibold];
-    mr.textColor = mpBlue();
+    mr.textColor = mpColBlue();
     mr.textAlignment = NSTextAlignmentRight;
     mr.translatesAutoresizingMaskIntoConstraints = NO;
     [card addSubview:mr];
@@ -1688,7 +1688,7 @@ static UIColor *mpIndigo(void) { return [UIColor colorWithRed:0.369 green:0.361 
         [dot addSubview:mark];
 
         UIView *pt = [[UIView alloc] init];
-        pt.backgroundColor = mpBlue();
+        pt.backgroundColor = mpColBlue();
         pt.layer.cornerRadius = 3.5;
         pt.hidden = YES;
         pt.tag = 101;
@@ -1756,7 +1756,7 @@ static UIColor *mpIndigo(void) { return [UIColor colorWithRed:0.369 green:0.361 
     UIButton *cancel = [UIButton buttonWithType:UIButtonTypeSystem];
     [cancel setTitle:@"稍后" forState:UIControlStateNormal];
     cancel.titleLabel.font = [UIFont systemFontOfSize:16.5];
-    [cancel setTitleColor:mpBlue() forState:UIControlStateNormal];
+    [cancel setTitleColor:mpColBlue() forState:UIControlStateNormal];
     cancel.translatesAutoresizingMaskIntoConstraints = NO;
     cancel.hidden = YES;
     [cancel addTarget:self action:@selector(cancelTapped:)
@@ -1940,33 +1940,33 @@ static UIColor *mpIndigo(void) { return [UIColor colorWithRed:0.369 green:0.361 
 
     switch (st) {
         case 2:
-            dot.backgroundColor = mpGreen();
-            dot.layer.borderColor = mpGreen().CGColor;
+            dot.backgroundColor = mpColGreen();
+            dot.layer.borderColor = mpColGreen().CGColor;
             mark.text = @"✓";
             mark.hidden = NO;
             pt.hidden = YES;
             lb.textColor = [UIColor secondaryLabelColor];
             lb.font = [UIFont systemFontOfSize:13.5];
-            mt.textColor = mpGreen();
+            mt.textColor = mpColGreen();
             break;
         case 1:
-            dot.backgroundColor = [mpBlue() colorWithAlphaComponent:0.16];
-            dot.layer.borderColor = mpBlue().CGColor;
+            dot.backgroundColor = [mpColBlue() colorWithAlphaComponent:0.16];
+            dot.layer.borderColor = mpColBlue().CGColor;
             mark.hidden = YES;
             pt.hidden = NO;
             lb.textColor = [UIColor labelColor];
             lb.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
-            mt.textColor = mpBlue();
+            mt.textColor = mpColBlue();
             break;
         case 3:
-            dot.backgroundColor = mpRed();
-            dot.layer.borderColor = mpRed().CGColor;
+            dot.backgroundColor = mpColRed();
+            dot.layer.borderColor = mpColRed().CGColor;
             mark.text = @"!";
             mark.hidden = NO;
             pt.hidden = YES;
             lb.textColor = [UIColor labelColor];
             lb.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
-            mt.textColor = mpRed();
+            mt.textColor = mpColRed();
             break;
         default:
             dot.backgroundColor = [UIColor clearColor];
@@ -2020,32 +2020,32 @@ static UIColor *mpIndigo(void) { return [UIColor colorWithRed:0.369 green:0.361 
     if ([phase isEqualToString:@"checking"]) {
         self.metricR.text = @"查询中";
         [self setStep:0 state:1 meta:@"查询中"];
-        [self setProgressValue:0.08 color:mpBlue()];
+        [self setProgressValue:0.08 color:mpColBlue()];
     } else if ([phase isEqualToString:@"downloading"]) {
         NSArray<NSString *> *parts = [detail componentsSeparatedByString:@" · "];
         self.metricL.text = parts.count > 0 ? parts[0] : @"";
         self.metricR.text = parts.count > 1 ? parts[1] : @"";
         NSString *meta = parts.count > 2 ? parts[2] : @"";
         [self setStep:1 state:1 meta:meta];
-        [self setProgressValue:p color:mpBlue()];
+        [self setProgressValue:p color:mpColBlue()];
     } else if ([phase isEqualToString:@"patching"]) {
         [self setStep:2 state:1 meta:@"3 处"];
         self.metricL.text = @"改动平台号 + 2 个框架路径";
-        [self setProgressValue:p color:mpBlue()];
+        [self setProgressValue:p color:mpColBlue()];
     } else if ([phase isEqualToString:@"signing"]) {
         [self setStep:2 state:2 meta:@"3 处"];
         [self setStep:3 state:1 meta:@"进行中"];
         self.metricL.text = @"ldid 重签（11 项权限）";
-        [self setProgressValue:p color:mpBlue()];
+        [self setProgressValue:p color:mpColBlue()];
     } else if ([phase isEqualToString:@"installing"]) {
         [self setStep:2 state:2 meta:@"3 处"];
         [self setStep:3 state:2 meta:@"完成"];
         [self setStep:4 state:1 meta:@"进行中"];
         self.metricL.text = @"备份旧版 → 原子替换";
-        [self setProgressValue:p color:mpBlue()];
+        [self setProgressValue:p color:mpColBlue()];
     } else {
         self.metricR.text = @"准备中";
-        [self setProgressValue:0.03 color:mpBlue()];
+        [self setProgressValue:0.03 color:mpColBlue()];
     }
 }
 
@@ -2072,15 +2072,15 @@ static UIColor *mpIndigo(void) { return [UIColor colorWithRed:0.369 green:0.361 
 
     if (fail) {
         self.iconLabel.text = @"!";
-        self.iconBox.layer.shadowColor = mpRed().CGColor;
+        self.iconBox.layer.shadowColor = mpColRed().CGColor;
         for (CALayer *l in self.iconBox.layer.sublayers) {
             if ([l.name isEqualToString:@"grad"]) {
                 CAGradientLayer *g = (CAGradientLayer *)l;
-                g.colors = @[(id)mpRed().CGColor,
+                g.colors = @[(id)mpColRed().CGColor,
                              (id)[UIColor colorWithRed:0.76 green:0.18 blue:0.14 alpha:1].CGColor];
             }
         }
-        [self setProgressValue:1.0 color:mpRed()];
+        [self setProgressValue:1.0 color:mpColRed()];
         for (NSInteger i = 0; i < 5; i++) {
             if ([[self.stepMetas[i] text] length] == 0) {
                 [self setStep:i state:3 meta:@"失败"];
@@ -2089,15 +2089,15 @@ static UIColor *mpIndigo(void) { return [UIColor colorWithRed:0.369 green:0.361 
         }
     } else if (ok) {
         self.iconLabel.text = @"✓";
-        self.iconBox.layer.shadowColor = mpGreen().CGColor;
+        self.iconBox.layer.shadowColor = mpColGreen().CGColor;
         for (CALayer *l in self.iconBox.layer.sublayers) {
             if ([l.name isEqualToString:@"grad"]) {
                 CAGradientLayer *g = (CAGradientLayer *)l;
-                g.colors = @[(id)mpGreen().CGColor,
+                g.colors = @[(id)mpColGreen().CGColor,
                              (id)[UIColor colorWithRed:0.10 green:0.62 blue:0.26 alpha:1].CGColor];
             }
         }
-        [self setProgressValue:1.0 color:mpGreen()];
+        [self setProgressValue:1.0 color:mpColGreen()];
         [self setStep:0 state:2 meta:self.toVer.length ? self.toVer : @"完成"];
         [self setStep:1 state:2 meta:@"93.0 MB"];
         [self setStep:2 state:2 meta:@"3 处"];
@@ -2108,10 +2108,10 @@ static UIColor *mpIndigo(void) { return [UIColor colorWithRed:0.369 green:0.361 
         for (CALayer *l in self.iconBox.layer.sublayers) {
             if ([l.name isEqualToString:@"grad"]) {
                 CAGradientLayer *g = (CAGradientLayer *)l;
-                g.colors = @[(id)mpIndigo().CGColor, (id)mpPurple().CGColor];
+                g.colors = @[(id)mpColIndigo().CGColor, (id)mpColPurple().CGColor];
             }
         }
-        [self setProgressValue:1.0 color:mpPurple()];
+        [self setProgressValue:1.0 color:mpColPurple()];
         for (NSInteger i = 0; i < 5; i++) [self setStep:i state:2 meta:@""];
     }
 }
@@ -3054,12 +3054,10 @@ static UIColor *mpIndigo(void) { return [UIColor colorWithRed:0.369 green:0.361 
 
 - (void)renderUpdateStatus:(NSDictionary *)s {
     NSString *ph = s[@"phase"] ?: @"";
-    NSString *status = nil;
     NSString *detail = nil;
     CGFloat prog = 0.0f;
 
     if ([ph isEqualToString:@"checking"]) {
-        status = @"① 检查上游版本";
         detail = @"正在读取 usemagpie.ai";
         prog = 0.08f;
     } else if ([ph isEqualToString:@"downloading"]) {
@@ -3067,7 +3065,6 @@ static UIColor *mpIndigo(void) { return [UIColor colorWithRed:0.369 green:0.361 
         long long total = [s[@"total"] longLongValue];
         long long sp = [s[@"speed"] longLongValue];
         long long eta = [s[@"eta"] longLongValue];
-        status = @"② 下载引擎";
         if (total > 0) {
             prog = 0.10f + 0.55f * (float)((double)got / (double)total);
             detail = [NSString stringWithFormat:
@@ -3079,19 +3076,15 @@ static UIColor *mpIndigo(void) { return [UIColor colorWithRed:0.369 green:0.361 
             detail = @"正在获取文件大小···";
         }
     } else if ([ph isEqualToString:@"patching"]) {
-        status = @"③ 移植为 iOS 版";
         detail = @"改平台号 + 两个框架路径";
         prog = 0.70f;
     } else if ([ph isEqualToString:@"signing"]) {
-        status = @"④ 签名";
         detail = @"ldid 重签（11 项权限）";
         prog = 0.82f;
     } else if ([ph isEqualToString:@"installing"]) {
-        status = @"⑤ 安装";
         detail = @"备份旧版 → 原子替换";
         prog = 0.94f;
     } else {
-        status = @"准备中···";
         detail = @"";
         prog = 0.03f;
     }

@@ -3199,40 +3199,37 @@ static NSArray<NSString *> *mpStepNames(void) {
 
 - (void)renderUpdateStatus:(NSDictionary *)s {
     NSString *ph = s[@"phase"] ?: @"";
-    NSString *detail = nil;
     CGFloat prog = 0.0f;
 
     if ([ph isEqualToString:@"checking"]) {
-        detail = @"正在读取 usemagpie.ai";
-        prog = 0.08f;
+        prog = 0.06f;
     } else if ([ph isEqualToString:@"downloading"]) {
         long long got = [s[@"got"] longLongValue];
         long long total = [s[@"total"] longLongValue];
-        long long sp = [s[@"speed"] longLongValue];
-        long long eta = [s[@"eta"] longLongValue];
         if (total > 0) {
-            prog = 0.10f + 0.55f * (float)((double)got / (double)total);
-            detail = [NSString stringWithFormat:
-                @"%.1f / %.1f MB · %.1f MB/s · 剩余 %lld 秒",
-                got / 1048576.0, total / 1048576.0,
-                sp / 1048576.0, eta];
+            prog = 0.08f + 0.47f * (float)((double)got / (double)total);
         } else {
-            prog = 0.12f;
-            detail = @"正在获取文件大小···";
+            prog = 0.10f;
         }
     } else if ([ph isEqualToString:@"patching"]) {
-        detail = @"改平台号 + 两个框架路径";
-        prog = 0.70f;
+        prog = 0.62f;
     } else if ([ph isEqualToString:@"signing"]) {
-        detail = @"ldid 重签（11 项权限）";
-        prog = 0.82f;
+        prog = 0.76f;
     } else if ([ph isEqualToString:@"installing"]) {
-        detail = @"备份旧版 → 原子替换";
-        prog = 0.94f;
+        prog = 0.91f;
     } else {
-        detail = @"";
         prog = 0.03f;
     }
+
+    self.updPhase = ph;
+    // 目标版本一旦拿到就记下来，给卡片显示 "旧 → 新"
+    NSString *v = s[@"version"];
+    if ([v isKindOfClass:[NSString class]] && v.length) {
+        self.updCard.toVer = v;
+    }
+    // A49：把整份状态交给卡片，卡片自己按 step/subs/meta/elapsed 渲染
+    [self.updCard renderStatus:s progress:prog];
+}
 
     self.updPhase = ph;
     // 目标版本一旦拿到就记下来，给卡片显示 "旧 → 新"

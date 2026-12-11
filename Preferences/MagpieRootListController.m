@@ -1580,7 +1580,7 @@ static UIColor *mpColIndigo(void) { return [UIColor colorWithRed:0.369 green:0.3
     UIView *ring = [[UIView alloc] init];
     ring.layer.cornerRadius = 21.0;
     ring.layer.borderWidth = 2.0;
-    ring.layer.borderColor = [mpColBlue() colorWithAlphaComponent(0.22)].CGColor;
+    ring.layer.borderColor = [mpColBlue() colorWithAlphaComponent:0.22].CGColor;
     ring.translatesAutoresizingMaskIntoConstraints = NO;
     ring.hidden = YES;
     [card addSubview:ring];

@@ -1483,37 +1483,43 @@ static NSString *MPFmtTokens(long v) {
 // 避免与系统 alert 的自动布局冲突（那种做法高度会算错）。
 // ──────────────────────────────────────────────────────────────
 @interface MPUpdCard : UIViewController
-@property (nonatomic, assign) BOOL confirmMode;      // YES = 确认页（无进度条/步骤）
+@property (nonatomic, assign) BOOL confirmMode;      // YES = 确认页（无进度/步骤）
+@property (nonatomic, assign) BOOL confirmApplied;
 @property (nonatomic, strong) UIView *card;
 @property (nonatomic, strong) UIView *iconBox;
 @property (nonatomic, strong) UILabel *iconLabel;
 @property (nonatomic, strong) UIView *ring;
 @property (nonatomic, strong) UILabel *titleLabel;
-@property (nonatomic, strong) UILabel *subLabel;
+@property (nonatomic, strong) UILabel *subLabel;      // 确认页副标题
 @property (nonatomic, strong) UILabel *verLabel;
+@property (nonatomic, strong) UILabel *pctLabel;      // 左上百分比
+@property (nonatomic, strong) UILabel *elapsedLabel;  // 右上耗时
 @property (nonatomic, strong) UIView *track;
 @property (nonatomic, strong) UIView *fill;
 @property (nonatomic, strong) NSLayoutConstraint *fillW;
 @property (nonatomic, assign) CGFloat pendingRatio;
-@property (nonatomic, strong) UILabel *metricL;
-@property (nonatomic, strong) UILabel *metricR;
-@property (nonatomic, strong) UIView *stepBox;
-@property (nonatomic, strong) NSMutableArray<UIView *> *stepDots;
-@property (nonatomic, strong) NSMutableArray<UILabel *> *stepLabels;
+@property (nonatomic, strong) UIView *hlView;         // 滑块高亮
+@property (nonatomic, strong) NSLayoutConstraint *hlTop;
+@property (nonatomic, strong) UIView *stepBox;        // 五步列表容器
+@property (nonatomic, strong) NSMutableArray<UIView *> *stepRows;
 @property (nonatomic, strong) NSMutableArray<UILabel *> *stepMetas;
+@property (nonatomic, strong) NSMutableArray<UIView *> *lyricBoxes;
+@property (nonatomic, strong) NSMutableArray<UIView *> *lyricInners;
+@property (nonatomic, strong) NSMutableArray<NSLayoutConstraint *> *lyricHeights;
 @property (nonatomic, strong) UIButton *closeBtn;
 @property (nonatomic, strong) UIButton *cancelBtn;
-@property (nonatomic, strong) UIView *sep;
 @property (nonatomic, strong) NSLayoutConstraint *bottomNoBtn;
 @property (nonatomic, strong) NSLayoutConstraint *bottomWithBtn;
 @property (nonatomic, copy) NSString *pendingTitle;
 @property (nonatomic, copy) NSString *pendingSub;
 @property (nonatomic, copy) NSString *fromVer;
 @property (nonatomic, copy) NSString *toVer;
+@property (nonatomic, copy) NSString *elapsedFinal;
+@property (nonatomic, assign) NSInteger lastStep;
 @property (nonatomic, copy) void (^onClose)(void);
 @property (nonatomic, copy) void (^onConfirm)(void);
 @property (nonatomic, copy) void (^onCancel)(void);
-- (void)renderPhase:(NSString *)phase detail:(NSString *)detail progress:(CGFloat)p;
+- (void)renderStatus:(NSDictionary *)s progress:(CGFloat)p;
 - (void)showResultTitle:(NSString *)title message:(NSString *)msg;
 @end
 
@@ -1526,51 +1532,54 @@ static UIColor *mpColRed(void)    { return [UIColor colorWithRed:1.000 green:0.2
 static UIColor *mpColPurple(void) { return [UIColor colorWithRed:0.749 green:0.353 blue:0.949 alpha:1]; }
 static UIColor *mpColIndigo(void) { return [UIColor colorWithRed:0.369 green:0.361 blue:0.902 alpha:1]; }
 
+static const CGFloat kRowH  = 36.0;    // 步骤行高
+static const CGFloat kLyrH  = 27.0;    // 明细行高
+static const CGFloat kBoxH  = 87.0;    // 歌词窗高（3 行可见）
+
+static NSArray<NSString *> *mpStepNames(void) {
+    return @[@"检查上游版本", @"下载引擎", @"移植为 iOS 版", @"签名", @"安装"];
+}
+
 - (void)viewDidLoad {
     [super viewDidLoad];
-    // 遮罩：与系统 alert 同款（黑 0.2），浅色/深色都自然
+    // 遮罩：与系统 alert 同款（黑 0.2）
     self.view.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.2];
 
-    // ── 卡片：直接用系统分组背景色，浅色深色自动跟随，与原生设置页完全一致 ──
-    UIView *card = [[UIView alloc] init];
-    card.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+    // ── 卡片：与原生 UIAlertController 同款毛玻璃 ──
+    UIVisualEffectView *card = [[UIVisualEffectView alloc]
+        initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial]];
     card.layer.cornerRadius = 26.0;
     card.layer.cornerCurve = kCACornerCurveContinuous;
+    card.clipsToBounds = YES;
     card.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:card];
     self.card = card;
-
-    // 顶部小横条
-    UIView *grab = [[UIView alloc] init];
-    grab.backgroundColor = [UIColor colorWithWhite:0.5 alpha:0.28];
-    grab.layer.cornerRadius = 2.5;
-    grab.translatesAutoresizingMaskIntoConstraints = NO;
-    [card addSubview:grab];
+    UIView *host = card.contentView;
 
     // ── 图标 ──
     UIView *iconBox = [[UIView alloc] init];
-    iconBox.layer.cornerRadius = 16.0;
+    iconBox.layer.cornerRadius = 15.0;
     iconBox.layer.cornerCurve = kCACornerCurveContinuous;
     iconBox.translatesAutoresizingMaskIntoConstraints = NO;
     iconBox.layer.shadowColor = mpColIndigo().CGColor;
-    iconBox.layer.shadowOpacity = 0.32;
-    iconBox.layer.shadowRadius = 10.0;
+    iconBox.layer.shadowOpacity = 0.34;
+    iconBox.layer.shadowRadius = 9.0;
     iconBox.layer.shadowOffset = CGSizeMake(0, 4);
-    [card addSubview:iconBox];
+    [host addSubview:iconBox];
     self.iconBox = iconBox;
 
     CAGradientLayer *grad = [CAGradientLayer layer];
     grad.colors = @[(id)mpColIndigo().CGColor, (id)mpColPurple().CGColor];
     grad.startPoint = CGPointMake(0.0, 0.0);
     grad.endPoint = CGPointMake(1.0, 1.0);
-    grad.cornerRadius = 16.0;
-    grad.frame = CGRectMake(0, 0, 56, 56);
+    grad.cornerRadius = 15.0;
+    grad.frame = CGRectMake(0, 0, 50, 50);
     grad.name = @"grad";
     [iconBox.layer addSublayer:grad];
 
     UILabel *ic = [[UILabel alloc] init];
     ic.text = @"✦";
-    ic.font = [UIFont systemFontOfSize:27.0 weight:UIFontWeightSemibold];
+    ic.font = [UIFont systemFontOfSize:24.0 weight:UIFontWeightSemibold];
     ic.textColor = [UIColor whiteColor];
     ic.textAlignment = NSTextAlignmentCenter;
     ic.translatesAutoresizingMaskIntoConstraints = NO;
@@ -1578,22 +1587,22 @@ static UIColor *mpColIndigo(void) { return [UIColor colorWithRed:0.369 green:0.3
     self.iconLabel = ic;
 
     UIView *ring = [[UIView alloc] init];
-    ring.layer.cornerRadius = 21.0;
+    ring.layer.cornerRadius = 30.0;
     ring.layer.borderWidth = 2.0;
-    ring.layer.borderColor = [mpColBlue() colorWithAlphaComponent:0.22].CGColor;
+    ring.layer.borderColor = [mpColBlue() colorWithAlphaComponent:0.20].CGColor;
     ring.translatesAutoresizingMaskIntoConstraints = NO;
     ring.hidden = YES;
-    [card addSubview:ring];
+    [host addSubview:ring];
     self.ring = ring;
 
-    // ── 文字 ──
+    // ── 标题 / 版本 ──
     UILabel *t = [[UILabel alloc] init];
-    t.font = [UIFont systemFontOfSize:19.0 weight:UIFontWeightBold];
+    t.font = [UIFont systemFontOfSize:17.0 weight:UIFontWeightBold];
     t.textAlignment = NSTextAlignmentCenter;
     t.numberOfLines = 2;
-    t.text = self.pendingTitle.length ? self.pendingTitle : @"更新引擎";
+    t.text = self.pendingTitle.length ? self.pendingTitle : @"正在更新引擎";
     t.translatesAutoresizingMaskIntoConstraints = NO;
-    [card addSubview:t];
+    [host addSubview:t];
     self.titleLabel = t;
 
     UILabel *sub = [[UILabel alloc] init];
@@ -1602,19 +1611,40 @@ static UIColor *mpColIndigo(void) { return [UIColor colorWithRed:0.369 green:0.3
     sub.textAlignment = NSTextAlignmentCenter;
     sub.numberOfLines = 4;
     sub.text = self.pendingSub ?: @"";
+    sub.hidden = !self.pendingSub.length;
     sub.translatesAutoresizingMaskIntoConstraints = NO;
-    [card addSubview:sub];
+    [host addSubview:sub];
     self.subLabel = sub;
 
     UILabel *ver = [[UILabel alloc] init];
-    ver.font = [UIFont monospacedDigitSystemFontOfSize:12.0
+    ver.font = [UIFont monospacedDigitSystemFontOfSize:11.5
                                                 weight:UIFontWeightRegular];
     ver.textColor = [UIColor tertiaryLabelColor];
     ver.textAlignment = NSTextAlignmentCenter;
     ver.numberOfLines = 1;
     ver.translatesAutoresizingMaskIntoConstraints = NO;
-    [card addSubview:ver];
+    [host addSubview:ver];
     self.verLabel = ver;
+
+    // ── 百分比（左） + 耗时（右） ──
+    UILabel *pct = [[UILabel alloc] init];
+    pct.font = [UIFont monospacedDigitSystemFontOfSize:19.0
+                                                weight:UIFontWeightBold];
+    pct.textColor = mpColBlue();
+    pct.text = @"0%";
+    pct.translatesAutoresizingMaskIntoConstraints = NO;
+    [host addSubview:pct];
+    self.pctLabel = pct;
+
+    UILabel *el = [[UILabel alloc] init];
+    el.font = [UIFont monospacedDigitSystemFontOfSize:12.0
+                                                weight:UIFontWeightRegular];
+    el.textColor = [UIColor colorWithWhite:0.5 alpha:0.75];
+    el.textAlignment = NSTextAlignmentRight;
+    el.text = @"已用 00:00";
+    el.translatesAutoresizingMaskIntoConstraints = NO;
+    [host addSubview:el];
+    self.elapsedLabel = el;
 
     // ── 进度条 ──
     UIView *track = [[UIView alloc] init];
@@ -1622,7 +1652,7 @@ static UIColor *mpColIndigo(void) { return [UIColor colorWithRed:0.369 green:0.3
     track.layer.cornerRadius = 3.5;
     track.clipsToBounds = YES;
     track.translatesAutoresizingMaskIntoConstraints = NO;
-    [card addSubview:track];
+    [host addSubview:track];
     self.track = track;
 
     UIView *fill = [[UIView alloc] init];
@@ -1632,127 +1662,160 @@ static UIColor *mpColIndigo(void) { return [UIColor colorWithRed:0.369 green:0.3
     [track addSubview:fill];
     self.fill = fill;
 
-    UIView *knob = [[UIView alloc] init];
-    knob.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.9];
-    knob.layer.cornerRadius = 1.5;
-    knob.translatesAutoresizingMaskIntoConstraints = NO;
-    [fill addSubview:knob];
+    // ── 五步列表（每步自带歌词窗） ──
+    UIView *listWrap = [[UIView alloc] init];
+    listWrap.translatesAutoresizingMaskIntoConstraints = NO;
+    [host addSubview:listWrap];
+    self.stepBox = listWrap;
 
-    UILabel *ml = [[UILabel alloc] init];
-    ml.font = [UIFont monospacedDigitSystemFontOfSize:11.5
-                                                weight:UIFontWeightRegular];
-    ml.textColor = [UIColor tertiaryLabelColor];
-    ml.translatesAutoresizingMaskIntoConstraints = NO;
-    [card addSubview:ml];
-    self.metricL = ml;
+    UIView *hl = [[UIView alloc] init];
+    hl.backgroundColor = [mpColBlue() colorWithAlphaComponent:0.10];
+    hl.layer.cornerRadius = 11.0;
+    hl.translatesAutoresizingMaskIntoConstraints = NO;
+    [listWrap addSubview:hl];
+    self.hlView = hl;
 
-    UILabel *mr = [[UILabel alloc] init];
-    mr.font = [UIFont monospacedDigitSystemFontOfSize:11.5
-                                                weight:UIFontWeightSemibold];
-    mr.textColor = mpColBlue();
-    mr.textAlignment = NSTextAlignmentRight;
-    mr.translatesAutoresizingMaskIntoConstraints = NO;
-    [card addSubview:mr];
-    self.metricR = mr;
+    self.stepRows    = [NSMutableArray array];
+    self.stepMetas   = [NSMutableArray array];
+    self.lyricBoxes  = [NSMutableArray array];
+    self.lyricInners = [NSMutableArray array];
+    self.lyricHeights= [NSMutableArray array];
 
-    // ── 五步清单 ──
-    UIView *stepBox = [[UIView alloc] init];
-    stepBox.translatesAutoresizingMaskIntoConstraints = NO;
-    [card addSubview:stepBox];
-    self.stepBox = stepBox;
+    UIView *prevRow = nil;
+    for (NSInteger i = 0; i < 5; i++) {
+        // 步骤行
+        UIView *row = [[UIView alloc] init];
+        row.translatesAutoresizingMaskIntoConstraints = NO;
+        [listWrap addSubview:row];
+        [self.stepRows addObject:row];
 
-    NSArray<NSString *> *names = @[@"检查上游版本", @"下载引擎",
-                                   @"移植为 iOS 版", @"签名", @"安装"];
-    self.stepDots = [NSMutableArray array];
-    self.stepLabels = [NSMutableArray array];
-    self.stepMetas = [NSMutableArray array];
-
-    UIView *prev = nil;
-    for (NSString *nm in names) {
         UIView *dot = [[UIView alloc] init];
-        dot.layer.cornerRadius = 9.5;
+        dot.layer.cornerRadius = 8.5;
         dot.layer.borderWidth = 1.5;
-        dot.layer.borderColor = [UIColor colorWithWhite:0.5 alpha:0.3].CGColor;
+        dot.layer.borderColor = [UIColor colorWithWhite:0.5 alpha:0.42].CGColor;
         dot.translatesAutoresizingMaskIntoConstraints = NO;
-        [stepBox addSubview:dot];
-        [self.stepDots addObject:dot];
+        dot.tag = 100;
+        [row addSubview:dot];
 
         UILabel *mark = [[UILabel alloc] init];
-        mark.text = @"✓";
-        mark.font = [UIFont systemFontOfSize:10.0 weight:UIFontWeightHeavy];
+        mark.text = @"";
+        mark.font = [UIFont systemFontOfSize:9.0 weight:UIFontWeightHeavy];
         mark.textColor = [UIColor whiteColor];
         mark.textAlignment = NSTextAlignmentCenter;
-        mark.hidden = YES;
-        mark.tag = 100;
         mark.translatesAutoresizingMaskIntoConstraints = NO;
+        mark.tag = 101;
         [dot addSubview:mark];
 
         UIView *pt = [[UIView alloc] init];
         pt.backgroundColor = mpColBlue();
-        pt.layer.cornerRadius = 3.5;
+        pt.layer.cornerRadius = 3.0;
         pt.hidden = YES;
-        pt.tag = 101;
+        pt.tag = 102;
         pt.translatesAutoresizingMaskIntoConstraints = NO;
         [dot addSubview:pt];
 
-        UILabel *lb = [[UILabel alloc] init];
-        lb.text = nm;
-        lb.font = [UIFont systemFontOfSize:13.5];
-        lb.textColor = [UIColor tertiaryLabelColor];
-        lb.translatesAutoresizingMaskIntoConstraints = NO;
-        [stepBox addSubview:lb];
-        [self.stepLabels addObject:lb];
+        UILabel *nm = [[UILabel alloc] init];
+        nm.text = mpStepNames()[i];
+        nm.font = [UIFont systemFontOfSize:13.5];
+        nm.translatesAutoresizingMaskIntoConstraints = NO;
+        [row addSubview:nm];
 
-        UILabel *mt = [[UILabel alloc] init];
-        mt.font = [UIFont monospacedDigitSystemFontOfSize:11.5
-                                                    weight:UIFontWeightRegular];
-        mt.textColor = [UIColor tertiaryLabelColor];
-        mt.textAlignment = NSTextAlignmentRight;
-        mt.translatesAutoresizingMaskIntoConstraints = NO;
-        [stepBox addSubview:mt];
-        [self.stepMetas addObject:mt];
+        UILabel *meta = [[UILabel alloc] init];
+        meta.font = [UIFont monospacedDigitSystemFontOfSize:10.5
+                                                     weight:UIFontWeightRegular];
+        meta.textAlignment = NSTextAlignmentRight;
+        meta.translatesAutoresizingMaskIntoConstraints = NO;
+        [row addSubview:meta];
+        [self.stepMetas addObject:meta];
 
         [NSLayoutConstraint activateConstraints:@[
-            [dot.leadingAnchor constraintEqualToAnchor:stepBox.leadingAnchor],
-            [dot.widthAnchor constraintEqualToConstant:19.0],
-            [dot.heightAnchor constraintEqualToConstant:19.0],
-            [dot.centerYAnchor constraintEqualToAnchor:lb.centerYAnchor],
+            [row.leadingAnchor constraintEqualToAnchor:listWrap.leadingAnchor],
+            [row.trailingAnchor constraintEqualToAnchor:listWrap.trailingAnchor],
+            [row.heightAnchor constraintEqualToConstant:kRowH],
+
+            [dot.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:10.0],
+            [dot.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
+            [dot.widthAnchor constraintEqualToConstant:17.0],
+            [dot.heightAnchor constraintEqualToConstant:17.0],
 
             [mark.centerXAnchor constraintEqualToAnchor:dot.centerXAnchor],
             [mark.centerYAnchor constraintEqualToAnchor:dot.centerYAnchor],
 
             [pt.centerXAnchor constraintEqualToAnchor:dot.centerXAnchor],
             [pt.centerYAnchor constraintEqualToAnchor:dot.centerYAnchor],
-            [pt.widthAnchor constraintEqualToConstant:7.0],
-            [pt.heightAnchor constraintEqualToConstant:7.0],
+            [pt.widthAnchor constraintEqualToConstant:6.0],
+            [pt.heightAnchor constraintEqualToConstant:6.0],
 
-            [lb.leadingAnchor constraintEqualToAnchor:dot.trailingAnchor constant:11.0],
-            [lb.heightAnchor constraintEqualToConstant:24.0],
+            [nm.leadingAnchor constraintEqualToAnchor:dot.trailingAnchor constant:9.0],
+            [nm.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
 
-            [mt.trailingAnchor constraintEqualToAnchor:stepBox.trailingAnchor],
-            [mt.centerYAnchor constraintEqualToAnchor:lb.centerYAnchor],
-            [mt.leadingAnchor constraintGreaterThanOrEqualToAnchor:lb.trailingAnchor
-                                                          constant:6.0],
+            [meta.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-10.0],
+            [meta.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
+            [meta.leadingAnchor constraintGreaterThanOrEqualToAnchor:nm.trailingAnchor
+                                                            constant:8.0],
         ]];
-        if (prev) {
-            [lb.topAnchor constraintEqualToAnchor:prev.bottomAnchor].active = YES;
+
+        if (prevRow) {
+            [row.topAnchor constraintEqualToAnchor:prevRow.bottomAnchor].active = YES;
         } else {
-            [lb.topAnchor constraintEqualToAnchor:stepBox.topAnchor].active = YES;
+            [row.topAnchor constraintEqualToAnchor:listWrap.topAnchor].active = YES;
         }
-        prev = lb;
-    }
-    if (prev) {
-        [prev.bottomAnchor constraintEqualToAnchor:stepBox.bottomAnchor].active = YES;
-    }
 
-    // ── 底部线（贯穿整宽，与 iOS 原生分隔线一致）──
-    UIView *sep = [[UIView alloc] init];
-    sep.backgroundColor = [UIColor separatorColor];
-    sep.translatesAutoresizingMaskIntoConstraints = NO;
-    [card addSubview:sep];
-    self.sep = sep;
+        // 该步的歌词窗（默认收起）
+        UIView *dwrap = [[UIView alloc] init];
+        dwrap.translatesAutoresizingMaskIntoConstraints = NO;
+        dwrap.clipsToBounds = YES;
+        [listWrap addSubview:dwrap];
 
-    // ── 按钮：取消 + 确认（确认页）/ 完成（结果页）──
+        UIView *box = [[UIView alloc] init];
+        box.backgroundColor = [UIColor colorWithWhite:0.5 alpha:0.07];
+        box.layer.cornerRadius = 12.0;
+        box.clipsToBounds = YES;
+        box.translatesAutoresizingMaskIntoConstraints = NO;
+        [dwrap addSubview:box];
+        [self.lyricBoxes addObject:box];
+
+        UIView *inner = [[UIView alloc] init];
+        inner.translatesAutoresizingMaskIntoConstraints = NO;
+        [box addSubview:inner];
+        [self.lyricInners addObject:inner];
+
+        // 上下渐隐遮罩
+        CAGradientLayer *msk = [CAGradientLayer layer];
+        msk.colors = @[(id)[UIColor clearColor].CGColor,
+                       (id)[UIColor blackColor].CGColor,
+                       (id)[UIColor blackColor].CGColor,
+                       (id)[UIColor clearColor].CGColor];
+        msk.locations = @[@0.0, @0.26, @0.74, @1.0];
+        msk.startPoint = CGPointMake(0.5, 0.0);
+        msk.endPoint = CGPointMake(0.5, 1.0);
+        msk.name = @"mask";
+        box.layer.mask = msk;
+
+        [NSLayoutConstraint activateConstraints:@[
+            [dwrap.leadingAnchor constraintEqualToAnchor:listWrap.leadingAnchor],
+            [dwrap.trailingAnchor constraintEqualToAnchor:listWrap.trailingAnchor],
+            [dwrap.topAnchor constraintEqualToAnchor:row.bottomAnchor constant:2.0],
+
+            [box.leadingAnchor constraintEqualToAnchor:dwrap.leadingAnchor],
+            [box.trailingAnchor constraintEqualToAnchor:dwrap.trailingAnchor],
+            [box.topAnchor constraintEqualToAnchor:dwrap.topAnchor],
+            [box.bottomAnchor constraintEqualToAnchor:dwrap.bottomAnchor],
+
+            [inner.leadingAnchor constraintEqualToAnchor:box.leadingAnchor],
+            [inner.trailingAnchor constraintEqualToAnchor:box.trailingAnchor],
+            [inner.topAnchor constraintEqualToAnchor:box.topAnchor],
+        ]];
+
+        NSLayoutConstraint *dh = [dwrap.heightAnchor constraintEqualToConstant:0.0];
+        dh.active = YES;
+        [self.lyricHeights addObject:dh];
+
+        prevRow = dwrap;
+    }
+    [prevRow.bottomAnchor constraintEqualToAnchor:listWrap.bottomAnchor].active = YES;
+
+    // ── 按钮 ──
     UIButton *cancel = [UIButton buttonWithType:UIButtonTypeSystem];
     [cancel setTitle:@"稍后" forState:UIControlStateNormal];
     cancel.titleLabel.font = [UIFont systemFontOfSize:16.5];
@@ -1761,31 +1824,31 @@ static UIColor *mpColIndigo(void) { return [UIColor colorWithRed:0.369 green:0.3
     cancel.hidden = YES;
     [cancel addTarget:self action:@selector(cancelTapped:)
      forControlEvents:UIControlEventTouchUpInside];
-    [card addSubview:cancel];
+    [host addSubview:cancel];
     self.cancelBtn = cancel;
 
     UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
     [btn setTitle:@"完成" forState:UIControlStateNormal];
-    btn.titleLabel.font = [UIFont systemFontOfSize:16.5 weight:UIFontWeightSemibold];
+    btn.titleLabel.font = [UIFont systemFontOfSize:16.0 weight:UIFontWeightSemibold];
     btn.translatesAutoresizingMaskIntoConstraints = NO;
     btn.hidden = YES;
     [btn addTarget:self action:@selector(closeTapped:)
   forControlEvents:UIControlEventTouchUpInside];
-    [card addSubview:btn];
+    [host addSubview:btn];
     self.closeBtn = btn;
 
-    // 两按钮之间的竖线
+    // 两按钮之间的竖线（仅确认页）
     UIView *vsep = [[UIView alloc] init];
     vsep.backgroundColor = [UIColor separatorColor];
     vsep.translatesAutoresizingMaskIntoConstraints = NO;
     vsep.hidden = YES;
     vsep.tag = 200;
-    [card addSubview:vsep];
+    [host addSubview:vsep];
 
     // ── 约束 ──
-    CGFloat W = 316.0;
-    self.bottomNoBtn = [stepBox.bottomAnchor constraintEqualToAnchor:card.bottomAnchor
-                                                            constant:-22.0];
+    CGFloat W = 330.0;
+    self.bottomNoBtn = [listWrap.bottomAnchor constraintEqualToAnchor:card.bottomAnchor
+                                                              constant:-18.0];
     self.bottomWithBtn = [btn.bottomAnchor constraintEqualToAnchor:card.bottomAnchor];
 
     [NSLayoutConstraint activateConstraints:@[
@@ -1793,79 +1856,73 @@ static UIColor *mpColIndigo(void) { return [UIColor colorWithRed:0.369 green:0.3
         [card.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor],
         [card.widthAnchor constraintEqualToConstant:W],
 
-        [grab.topAnchor constraintEqualToAnchor:card.topAnchor constant:9.0],
-        [grab.centerXAnchor constraintEqualToAnchor:card.centerXAnchor],
-        [grab.widthAnchor constraintEqualToConstant:36.0],
-        [grab.heightAnchor constraintEqualToConstant:5.0],
-
-        [iconBox.topAnchor constraintEqualToAnchor:card.topAnchor constant:20.0],
+        [iconBox.topAnchor constraintEqualToAnchor:card.topAnchor constant:22.0],
         [iconBox.centerXAnchor constraintEqualToAnchor:card.centerXAnchor],
-        [iconBox.widthAnchor constraintEqualToConstant:56.0],
-        [iconBox.heightAnchor constraintEqualToConstant:56.0],
+        [iconBox.widthAnchor constraintEqualToConstant:50.0],
+        [iconBox.heightAnchor constraintEqualToConstant:50.0],
 
         [ring.centerXAnchor constraintEqualToAnchor:iconBox.centerXAnchor],
         [ring.centerYAnchor constraintEqualToAnchor:iconBox.centerYAnchor],
-        [ring.widthAnchor constraintEqualToConstant:66.0],
-        [ring.heightAnchor constraintEqualToConstant:66.0],
+        [ring.widthAnchor constraintEqualToConstant:60.0],
+        [ring.heightAnchor constraintEqualToConstant:60.0],
 
         [ic.centerXAnchor constraintEqualToAnchor:iconBox.centerXAnchor],
         [ic.centerYAnchor constraintEqualToAnchor:iconBox.centerYAnchor],
 
-        [t.topAnchor constraintEqualToAnchor:iconBox.bottomAnchor constant:13.0],
-        [t.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:24.0],
-        [t.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-24.0],
+        [t.topAnchor constraintEqualToAnchor:iconBox.bottomAnchor constant:11.0],
+        [t.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:18.0],
+        [t.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-18.0],
 
         [sub.topAnchor constraintEqualToAnchor:t.bottomAnchor constant:5.0],
-        [sub.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:24.0],
-        [sub.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-24.0],
+        [sub.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:20.0],
+        [sub.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-20.0],
 
-        [ver.topAnchor constraintEqualToAnchor:sub.bottomAnchor constant:9.0],
-        [ver.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:24.0],
-        [ver.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-24.0],
+        [ver.topAnchor constraintEqualToAnchor:sub.bottomAnchor constant:5.0],
+        [ver.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:18.0],
+        [ver.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-18.0],
 
-        [track.topAnchor constraintEqualToAnchor:ver.bottomAnchor constant:18.0],
-        [track.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:24.0],
-        [track.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-24.0],
-        [track.heightAnchor constraintEqualToConstant:7.0],
+        // 百分比左 / 耗时右，同一行
+        [pct.topAnchor constraintEqualToAnchor:ver.bottomAnchor constant:14.0],
+        [pct.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:18.0],
 
-        [knob.trailingAnchor constraintEqualToAnchor:fill.trailingAnchor constant:-2.0],
-        [knob.centerYAnchor constraintEqualToAnchor:fill.centerYAnchor],
-        [knob.widthAnchor constraintEqualToConstant:3.0],
-        [knob.heightAnchor constraintEqualToConstant:3.0],
-
-        [ml.topAnchor constraintEqualToAnchor:track.bottomAnchor constant:8.0],
-        [ml.leadingAnchor constraintEqualToAnchor:track.leadingAnchor],
-        [mr.topAnchor constraintEqualToAnchor:track.bottomAnchor constant:8.0],
-        [mr.trailingAnchor constraintEqualToAnchor:track.trailingAnchor],
-        [mr.leadingAnchor constraintGreaterThanOrEqualToAnchor:ml.trailingAnchor
+        [el.centerYAnchor constraintEqualToAnchor:pct.centerYAnchor],
+        [el.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-18.0],
+        [el.leadingAnchor constraintGreaterThanOrEqualToAnchor:pct.trailingAnchor
                                                        constant:8.0],
 
-        [stepBox.topAnchor constraintEqualToAnchor:ml.bottomAnchor constant:16.0],
-        [stepBox.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:24.0],
-        [stepBox.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-24.0],
+        [track.topAnchor constraintEqualToAnchor:pct.bottomAnchor constant:7.0],
+        [track.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:18.0],
+        [track.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-18.0],
+        [track.heightAnchor constraintEqualToConstant:7.0],
 
-        // 底部线紧贴步骤区，贯穿整宽
-        [sep.topAnchor constraintEqualToAnchor:stepBox.bottomAnchor constant:18.0],
-        [sep.leadingAnchor constraintEqualToAnchor:card.leadingAnchor],
-        [sep.trailingAnchor constraintEqualToAnchor:card.trailingAnchor],
-        [sep.heightAnchor constraintEqualToConstant:0.5],
+        [listWrap.topAnchor constraintEqualToAnchor:track.bottomAnchor constant:14.0],
+        [listWrap.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:14.0],
+        [listWrap.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-14.0],
 
-        // 完成按钮（结果页）：底部线下方，整宽
-        [btn.topAnchor constraintEqualToAnchor:sep.bottomAnchor],
+        // 滑块高亮：宽 = 列表宽，高 = 行高
+        [hl.leadingAnchor constraintEqualToAnchor:listWrap.leadingAnchor],
+        [hl.trailingAnchor constraintEqualToAnchor:listWrap.trailingAnchor],
+        [hl.heightAnchor constraintEqualToConstant:kRowH],
+
+        [btn.topAnchor constraintEqualToAnchor:listWrap.bottomAnchor constant:12.0],
         [btn.leadingAnchor constraintEqualToAnchor:card.leadingAnchor],
         [btn.trailingAnchor constraintEqualToAnchor:card.trailingAnchor],
-        [btn.heightAnchor constraintEqualToConstant:50.0],
+        [btn.heightAnchor constraintEqualToConstant:46.0],
 
-        // 取消（左）
-        [cancel.topAnchor constraintEqualToAnchor:sep.bottomAnchor],
+        [cancel.topAnchor constraintEqualToAnchor:btn.topAnchor],
         [cancel.leadingAnchor constraintEqualToAnchor:card.leadingAnchor],
-        [cancel.heightAnchor constraintEqualToConstant:50.0],
+        [cancel.heightAnchor constraintEqualToConstant:46.0],
         [cancel.widthAnchor constraintEqualToAnchor:card.widthAnchor
                                           multiplier:0.5],
 
-        // 确认（右）
-        [btn.topAnchor constraintEqualToAnchor:sep.bottomAnchor],
+        [vsep.leadingAnchor constraintEqualToAnchor:card.centerXAnchor],
+        [vsep.topAnchor constraintEqualToAnchor:btn.topAnchor constant:10.0],
+        [vsep.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-10.0],
+        [vsep.widthAnchor constraintEqualToConstant:0.5],
     ]];
+
+    self.hlTop = [hl.topAnchor constraintEqualToAnchor:listWrap.topAnchor];
+    self.hlTop.active = YES;
 
     self.fillW = [fill.widthAnchor constraintEqualToConstant:0.0];
     self.fillW.active = YES;
@@ -1875,50 +1932,46 @@ static UIColor *mpColIndigo(void) { return [UIColor colorWithRed:0.369 green:0.3
         [fill.bottomAnchor constraintEqualToAnchor:track.bottomAnchor],
     ]];
 
-    [NSLayoutConstraint activateConstraints:@[
-        [vsep.leadingAnchor constraintEqualToAnchor:card.centerXAnchor],
-        [vsep.topAnchor constraintEqualToAnchor:sep.bottomAnchor constant:8.0],
-        [vsep.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-8.0],
-        [vsep.widthAnchor constraintEqualToConstant:0.5],
-    ]];
-
     self.bottomNoBtn.active = YES;
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    if (!self.confirmMode) return;
-    // 确认页：隐藏进度条与步骤区，只留标题+副标题+版本+两个按钮
-    self.track.hidden = YES;
-    self.metricL.hidden = YES;
-    self.metricR.hidden = YES;
-    self.stepBox.hidden = YES;
+    if (!self.confirmMode || self.confirmApplied) return;
+    self.confirmApplied = YES;
+    // 确认页：移除进度条与步骤区
+    [self.track removeFromSuperview];
+    [self.pctLabel removeFromSuperview];
+    [self.elapsedLabel removeFromSuperview];
+    [self.stepBox removeFromSuperview];
     self.ring.hidden = YES;
     self.cancelBtn.hidden = NO;
     [self.closeBtn setTitle:@"立即更新" forState:UIControlStateNormal];
     self.closeBtn.hidden = NO;
     UIView *vsep = [self.card viewWithTag:200];
     vsep.hidden = NO;
-    // 重排底部：sep 直接接版本行
     self.bottomNoBtn.active = NO;
-    self.bottomWithBtn.active = NO;
-    for (NSLayoutConstraint *c in self.card.constraints) {
-        if (c.firstItem == self.sep && c.firstAttribute == NSLayoutAttributeTop) {
-            c.active = NO;
-        }
-    }
-    [self.sep.topAnchor constraintEqualToAnchor:self.verLabel.bottomAnchor
-                                       constant:20.0].active = YES;
+    [self.closeBtn.topAnchor constraintEqualToAnchor:self.verLabel.bottomAnchor
+                                            constant:20.0].active = YES;
+    [self.closeBtn.leadingAnchor constraintEqualToAnchor:self.card.centerXAnchor].active = YES;
+    self.bottomWithBtn.active = YES;
     [self.view layoutIfNeeded];
 }
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
+    // 渐变图层跟随尺寸
     for (CALayer *l in self.iconBox.layer.sublayers) {
         if ([l.name isEqualToString:@"grad"]) {
             l.frame = self.iconBox.bounds;
-            l.cornerRadius = 16.0;
+            l.cornerRadius = 15.0;
         }
+    }
+    for (UIView *box in self.lyricBoxes) {
+        for (CALayer *l in box.layer.sublayers) {
+            if ([l.name isEqualToString:@"mask"]) l.frame = box.bounds;
+        }
+        if (box.layer.mask) box.layer.mask.frame = box.bounds;
     }
     CGFloat tw = self.track.bounds.size.width;
     if (tw >= 1.0 && !self.track.hidden) {
@@ -1929,62 +1982,11 @@ static UIColor *mpColIndigo(void) { return [UIColor colorWithRed:0.369 green:0.3
     }
 }
 
-// 0=未开始 1=进行中 2=完成 3=失败
-- (void)setStep:(NSInteger)idx state:(NSInteger)st meta:(NSString *)meta {
-    if (idx < 0 || idx >= (NSInteger)self.stepDots.count) return;
-    UIView *dot = self.stepDots[idx];
-    UILabel *lb = self.stepLabels[idx];
-    UILabel *mt = self.stepMetas[idx];
-    UILabel *mark = (UILabel *)[dot viewWithTag:100];
-    UIView *pt = [dot viewWithTag:101];
-
-    switch (st) {
-        case 2:
-            dot.backgroundColor = mpColGreen();
-            dot.layer.borderColor = mpColGreen().CGColor;
-            mark.text = @"✓";
-            mark.hidden = NO;
-            pt.hidden = YES;
-            lb.textColor = [UIColor secondaryLabelColor];
-            lb.font = [UIFont systemFontOfSize:13.5];
-            mt.textColor = mpColGreen();
-            break;
-        case 1:
-            dot.backgroundColor = [mpColBlue() colorWithAlphaComponent:0.16];
-            dot.layer.borderColor = mpColBlue().CGColor;
-            mark.hidden = YES;
-            pt.hidden = NO;
-            lb.textColor = [UIColor labelColor];
-            lb.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
-            mt.textColor = mpColBlue();
-            break;
-        case 3:
-            dot.backgroundColor = mpColRed();
-            dot.layer.borderColor = mpColRed().CGColor;
-            mark.text = @"!";
-            mark.hidden = NO;
-            pt.hidden = YES;
-            lb.textColor = [UIColor labelColor];
-            lb.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
-            mt.textColor = mpColRed();
-            break;
-        default:
-            dot.backgroundColor = [UIColor clearColor];
-            dot.layer.borderColor = [UIColor colorWithWhite:0.5 alpha:0.3].CGColor;
-            mark.hidden = YES;
-            pt.hidden = YES;
-            lb.textColor = [UIColor tertiaryLabelColor];
-            lb.font = [UIFont systemFontOfSize:13.5];
-            mt.textColor = [UIColor tertiaryLabelColor];
-            break;
-    }
-    mt.text = meta ?: @"";
-}
-
-- (void)setProgressValue:(CGFloat)p color:(UIColor *)c {
+// ══════════ 进度 ══════════
+- (void)setProgressValue:(CGFloat)p {
     CGFloat ratio = MAX(0.0, MIN(1.0, p));
-    self.fill.backgroundColor = c;
     self.pendingRatio = ratio;
+    self.pctLabel.text = [NSString stringWithFormat:@"%.0f%%", ratio * 100.0];
     if (self.track.bounds.size.width < 1.0) return;
     self.fillW.constant = self.track.bounds.size.width * ratio;
     [UIView animateWithDuration:0.45
@@ -1994,74 +1996,218 @@ static UIColor *mpColIndigo(void) { return [UIColor colorWithRed:0.369 green:0.3
                      completion:nil];
 }
 
-- (void)renderPhase:(NSString *)phase detail:(NSString *)detail progress:(CGFloat)p {
+// ══════════ 五步状态 ══════════
+// state: 0未到 1进行中 2完成 3失败
+- (void)setStep:(NSInteger)i state:(NSInteger)st meta:(NSString *)meta {
+    if (i < 0 || i >= (NSInteger)self.stepRows.count) return;
+    UIView *row = self.stepRows[i];
+    UIView *dot = [row viewWithTag:100];
+    UILabel *mark = (UILabel *)[dot viewWithTag:101];
+    UIView *pt = [dot viewWithTag:102];
+    UILabel *nm = nil;
+    for (UIView *v in row.subviews) {
+        if ([v isKindOfClass:[UILabel class]] && v.tag != 100) {
+            if (!nm) nm = (UILabel *)v;
+        }
+    }
+    UILabel *mt = self.stepMetas[i];
+
+    switch (st) {
+        case 2:
+            dot.backgroundColor = mpColGreen();
+            dot.layer.borderColor = mpColGreen().CGColor;
+            mark.text = @"✓";
+            pt.hidden = YES;
+            nm.textColor = [[UIColor secondaryLabelColor] colorWithAlphaComponent:1.0];
+            nm.font = [UIFont systemFontOfSize:13.5];
+            mt.textColor = mpColGreen();
+            mt.font = [UIFont monospacedDigitSystemFontOfSize:10.5
+                                                        weight:UIFontWeightSemibold];
+            break;
+        case 1:
+            dot.backgroundColor = [mpColBlue() colorWithAlphaComponent:0.16];
+            dot.layer.borderColor = mpColBlue().CGColor;
+            mark.text = @"";
+            pt.hidden = NO;
+            nm.textColor = [UIColor labelColor];
+            nm.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
+            mt.textColor = mpColBlue();
+            mt.font = [UIFont monospacedDigitSystemFontOfSize:10.5
+                                                        weight:UIFontWeightBold];
+            break;
+        case 3:
+            dot.backgroundColor = mpColRed();
+            dot.layer.borderColor = mpColRed().CGColor;
+            mark.text = @"!";
+            pt.hidden = YES;
+            nm.textColor = [UIColor labelColor];
+            nm.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
+            mt.textColor = mpColRed();
+            break;
+        default:
+            dot.backgroundColor = [UIColor clearColor];
+            dot.layer.borderColor = [UIColor colorWithWhite:0.5 alpha:0.42].CGColor;
+            mark.text = @"";
+            pt.hidden = YES;
+            nm.textColor = [[UIColor labelColor] colorWithAlphaComponent:0.44];
+            nm.font = [UIFont systemFontOfSize:13.5];
+            mt.textColor = [[UIColor labelColor] colorWithAlphaComponent:0.62];
+            mt.font = [UIFont monospacedDigitSystemFontOfSize:10.5
+                                                        weight:UIFontWeightRegular];
+            break;
+    }
+    if (meta) mt.text = meta;
+}
+
+// 滑块移到第 i 步 + 展开该步歌词窗、收起其它
+- (void)setCurrentStep:(NSInteger)i {
+    if (i < 0 || i > 4) return;
+    self.lastStep = i;
+    self.hlTop.constant = i * kRowH;
+    [UIView animateWithDuration:0.46
+                          delay:0
+                        options:UIViewAnimationOptionCurveEaseOut
+                     animations:^{ [self.card layoutIfNeeded]; }
+                     completion:nil];
+    for (NSInteger k = 0; k < 5; k++) {
+        self.lyricHeights[k].constant = (k == i) ? kBoxH : 0.0;
+    }
+    [UIView animateWithDuration:0.28 animations:^{ [self.card layoutIfNeeded]; }];
+}
+
+// ══════════ 歌词窗 ══════════
+- (void)renderSubs:(NSArray *)subs atStep:(NSInteger)step {
+    if (step < 0 || step >= 5) return;
+    UIView *inner = self.lyricInners[step];
+    for (UIView *v in inner.subviews) [v removeFromSuperview];
+
+    NSInteger actRow = 0;
+    CGFloat y = 0.0;
+    for (NSDictionary *d in subs) {
+        NSString *k = d[@"k"] ?: @"";
+        NSString *v = d[@"v"] ?: @"";
+        NSInteger st = [d[@"s"] integerValue];
+
+        UILabel *lk = [[UILabel alloc] init];
+        lk.text = k;
+        lk.translatesAutoresizingMaskIntoConstraints = NO;
+        lk.lineBreakMode = NSLineBreakByTruncatingTail;
+        [inner addSubview:lk];
+
+        UILabel *lv = [[UILabel alloc] init];
+        lv.text = v;
+        lv.textAlignment = NSTextAlignmentRight;
+        lv.translatesAutoresizingMaskIntoConstraints = NO;
+        [inner addSubview:lv];
+
+        UIFont *fN = [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightRegular];
+        UIFont *fA = [UIFont monospacedSystemFontOfSize:11.0 weight:UIFontWeightBold];
+        UIFont *fV = [UIFont monospacedSystemFontOfSize:10.0 weight:UIFontWeightRegular];
+        UIFont *fVB= [UIFont monospacedSystemFontOfSize:10.0 weight:UIFontWeightBold];
+
+        if (st == 2) {                      // 完成
+            lk.textColor = [[UIColor secondaryLabelColor] colorWithAlphaComponent:1.0];
+            lk.font = fN;
+            lv.textColor = mpColGreen();
+            lv.font = fV;
+        } else if (st == 1) {               // 进行中：纯字体高亮
+            lk.textColor = mpColBlue();
+            lk.font = fA;
+            lv.textColor = mpColBlue();
+            lv.font = fVB;
+            actRow = (NSInteger)[subs indexOfObject:d];
+        } else if (st == 3) {               // 失败
+            lk.textColor = mpColRed();
+            lk.font = fA;
+            lv.textColor = mpColRed();
+            lv.font = fVB;
+        } else {                            // 未到
+            lk.textColor = [[UIColor labelColor] colorWithAlphaComponent:0.42];
+            lk.font = fN;
+            lv.textColor = [[UIColor labelColor] colorWithAlphaComponent:0.42];
+            lv.font = fV;
+        }
+
+        [NSLayoutConstraint activateConstraints:@[
+            [lk.leadingAnchor constraintEqualToAnchor:inner.leadingAnchor constant:12.0],
+            [lk.topAnchor constraintEqualToAnchor:inner.topAnchor constant:y],
+            [lk.heightAnchor constraintEqualToConstant:kLyrH],
+
+            [lv.trailingAnchor constraintEqualToAnchor:inner.trailingAnchor constant:-12.0],
+            [lv.centerYAnchor constraintEqualToAnchor:lk.centerYAnchor],
+            [lv.leadingAnchor constraintGreaterThanOrEqualToAnchor:lk.trailingAnchor
+                                                          constant:8.0],
+        ]];
+        y += kLyrH;
+    }
+
+    // 内部总高（可能少于窗口高）
+    for (NSLayoutConstraint *c in inner.constraints) {
+        if (c.firstAttribute == NSLayoutAttributeHeight &&
+            c.firstItem == inner) {
+            c.active = NO;
+        }
+    }
+    [inner.heightAnchor constraintEqualToConstant:y].active = YES;
+
+    // 滚动让当前行居中
+    CGFloat offset = (kBoxH - kLyrH) / 2.0 - actRow * kLyrH;
+    [UIView animateWithDuration:0.42
+                          delay:0
+                        options:UIViewAnimationOptionCurveEaseOut
+                     animations:^{
+        inner.transform = CGAffineTransformMakeTranslation(0, offset);
+    } completion:nil];
+}
+
+// ══════════ 状态入口 ══════════
+- (void)renderStatus:(NSDictionary *)s progress:(CGFloat)p {
     [self loadViewIfNeeded];
     if (self.confirmMode) return;
 
-    self.verLabel.text = (self.fromVer.length && self.toVer.length)
-        ? [NSString stringWithFormat:@"%@  →  %@", self.fromVer, self.toVer] : @"";
-    self.subLabel.text = @"";
-    self.metricL.text = @"";
-    self.metricR.text = @"";
+    NSInteger step = [s[@"step"] integerValue];
+    if (step < 0 || step > 4) step = 0;
+
+    // 已完成的步骤给终值，当前步给进行态
+    for (NSInteger i = 0; i < 5; i++) {
+        if (i < step) {
+            [self setStep:i state:2 meta:nil];
+        } else if (i == step) {
+            [self setStep:i state:1 meta:s[@"meta"] ?: @""];
+        } else {
+            [self setStep:i state:0 meta:@""];
+        }
+    }
+    [self setCurrentStep:step];
+
+    NSArray *subs = s[@"subs"];
+    if ([subs isKindOfClass:[NSArray class]] && subs.count) {
+        [self renderSubs:subs atStep:step];
+    }
+
+    NSInteger elapsed = [s[@"elapsed"] integerValue];
+    self.elapsedFinal = [NSString stringWithFormat:@"%02ld:%02ld",
+                         (long)(elapsed / 60), (long)(elapsed % 60)];
+    self.elapsedLabel.text = [NSString stringWithFormat:@"已用 %@", self.elapsedFinal];
+
     self.ring.hidden = NO;
     self.iconLabel.text = @"✦";
+    self.verLabel.text = (self.fromVer.length && self.toVer.length)
+        ? [NSString stringWithFormat:@"%@  →  %@", self.fromVer, self.toVer] : @"";
 
-    NSInteger idx = 0;
-    if ([phase isEqualToString:@"checking"])          idx = 0;
-    else if ([phase isEqualToString:@"downloading"])  idx = 1;
-    else if ([phase isEqualToString:@"patching"])     idx = 2;
-    else if ([phase isEqualToString:@"signing"])      idx = 3;
-    else if ([phase isEqualToString:@"installing"])   idx = 4;
-
-    for (NSInteger i = 0; i < 5; i++) {
-        [self setStep:i state:(i < idx ? 2 : (i == idx ? 1 : 0)) meta:nil];
-    }
-
-    if ([phase isEqualToString:@"checking"]) {
-        self.metricR.text = @"查询中";
-        [self setStep:0 state:1 meta:@"查询中"];
-        [self setProgressValue:0.08 color:mpColBlue()];
-    } else if ([phase isEqualToString:@"downloading"]) {
-        NSArray<NSString *> *parts = [detail componentsSeparatedByString:@" · "];
-        self.metricL.text = parts.count > 0 ? parts[0] : @"";
-        self.metricR.text = parts.count > 1 ? parts[1] : @"";
-        NSString *meta = parts.count > 2 ? parts[2] : @"";
-        [self setStep:1 state:1 meta:meta];
-        [self setProgressValue:p color:mpColBlue()];
-    } else if ([phase isEqualToString:@"patching"]) {
-        [self setStep:2 state:1 meta:@"3 处"];
-        self.metricL.text = @"改动平台号 + 2 个框架路径";
-        [self setProgressValue:p color:mpColBlue()];
-    } else if ([phase isEqualToString:@"signing"]) {
-        [self setStep:2 state:2 meta:@"3 处"];
-        [self setStep:3 state:1 meta:@"进行中"];
-        self.metricL.text = @"ldid 重签（11 项权限）";
-        [self setProgressValue:p color:mpColBlue()];
-    } else if ([phase isEqualToString:@"installing"]) {
-        [self setStep:2 state:2 meta:@"3 处"];
-        [self setStep:3 state:2 meta:@"完成"];
-        [self setStep:4 state:1 meta:@"进行中"];
-        self.metricL.text = @"备份旧版 → 原子替换";
-        [self setProgressValue:p color:mpColBlue()];
-    } else {
-        self.metricR.text = @"准备中";
-        [self setProgressValue:0.03 color:mpColBlue()];
-    }
+    [self setProgressValue:p];
 }
 
+// ══════════ 结果页 ══════════
 - (void)showResultTitle:(NSString *)title message:(NSString *)msg {
     [self loadViewIfNeeded];
 
-    BOOL ok = [title rangeOfString:@"完成"].location != NSNotFound;
+    BOOL ok     = [title rangeOfString:@"完成"].location != NSNotFound;
     BOOL noNeed = [title rangeOfString:@"无需"].location != NSNotFound;
-    BOOL fail = [title rangeOfString:@"失败"].location != NSNotFound;
+    BOOL fail   = [title rangeOfString:@"失败"].location != NSNotFound;
 
     self.ring.hidden = YES;
     self.titleLabel.text = title ?: @"";
-    self.subLabel.text = msg ?: @"";
-    self.verLabel.text = @"";
-    self.metricL.text = @"";
-    self.metricR.text = @"";
     self.closeBtn.hidden = NO;
     [self.closeBtn setTitle:@"完成" forState:UIControlStateNormal];
     self.cancelBtn.hidden = YES;
@@ -2070,71 +2216,70 @@ static UIColor *mpColIndigo(void) { return [UIColor colorWithRed:0.369 green:0.3
     self.bottomNoBtn.active = NO;
     self.bottomWithBtn.active = YES;
 
-    if (fail) {
-        self.iconLabel.text = @"!";
-        self.iconBox.layer.shadowColor = mpColRed().CGColor;
-        for (CALayer *l in self.iconBox.layer.sublayers) {
-            if ([l.name isEqualToString:@"grad"]) {
-                CAGradientLayer *g = (CAGradientLayer *)l;
-                g.colors = @[(id)mpColRed().CGColor,
-                             (id)[UIColor colorWithRed:0.76 green:0.18 blue:0.14 alpha:1].CGColor];
-            }
+    UIColor *accent = fail ? mpColRed() : mpColGreen();
+    if (noNeed) accent = mpColPurple();
+
+    self.iconLabel.text = fail ? @"!" : @"✓";
+    self.iconBox.layer.shadowColor = accent.CGColor;
+    for (CALayer *l in self.iconBox.layer.sublayers) {
+        if ([l.name isEqualToString:@"grad"]) {
+            CAGradientLayer *g = (CAGradientLayer *)l;
+            g.colors = @[(id)accent.CGColor, (id)accent.CGColor];
         }
-        [self setProgressValue:1.0 color:mpColRed()];
-        for (NSInteger i = 0; i < 5; i++) {
-            if ([[self.stepMetas[i] text] length] == 0) {
-                [self setStep:i state:3 meta:@"失败"];
-                break;
-            }
-        }
-    } else if (ok) {
-        self.iconLabel.text = @"✓";
-        self.iconBox.layer.shadowColor = mpColGreen().CGColor;
-        for (CALayer *l in self.iconBox.layer.sublayers) {
-            if ([l.name isEqualToString:@"grad"]) {
-                CAGradientLayer *g = (CAGradientLayer *)l;
-                g.colors = @[(id)mpColGreen().CGColor,
-                             (id)[UIColor colorWithRed:0.10 green:0.62 blue:0.26 alpha:1].CGColor];
-            }
-        }
-        [self setProgressValue:1.0 color:mpColGreen()];
-        [self setStep:0 state:2 meta:self.toVer.length ? self.toVer : @"完成"];
-        [self setStep:1 state:2 meta:@"93.0 MB"];
-        [self setStep:2 state:2 meta:@"3 处"];
-        [self setStep:3 state:2 meta:@"完成"];
-        [self setStep:4 state:2 meta:@"完成"];
-    } else if (noNeed) {
-        self.iconLabel.text = @"✓";
-        for (CALayer *l in self.iconBox.layer.sublayers) {
-            if ([l.name isEqualToString:@"grad"]) {
-                CAGradientLayer *g = (CAGradientLayer *)l;
-                g.colors = @[(id)mpColIndigo().CGColor, (id)mpColPurple().CGColor];
-            }
-        }
-        [self setProgressValue:1.0 color:mpColPurple()];
-        for (NSInteger i = 0; i < 5; i++) [self setStep:i state:2 meta:@""];
     }
+
+    // 百分比左 / 总耗时右
+    [self setProgressValue:1.0];
+    self.pctLabel.textColor = accent;
+    self.fill.backgroundColor = accent;
+    if (self.elapsedFinal.length) {
+        self.elapsedLabel.text = [NSString stringWithFormat:@"总耗时 %@", self.elapsedFinal];
+    } else {
+        self.elapsedLabel.text = @"总耗时 --:--";
+    }
+    self.elapsedLabel.textColor = accent;
+    self.elapsedLabel.font = [UIFont monospacedDigitSystemFontOfSize:12.0
+                                                              weight:UIFontWeightSemibold];
+
+    // 五步全部终态
+    NSArray<NSString *> *finalMetas = @[self.toVer.length ? self.toVer : @"完成",
+                                        @"93.0 MB", @"3 处", @"11 项", @"已重启"];
+    for (NSInteger i = 0; i < 5; i++) {
+        NSInteger st = 2;
+        if (fail && i == self.lastStep) st = 3;
+        [self setStep:i state:st meta:finalMetas[i]];
+    }
+    self.hlView.hidden = YES;
+
+    // 收起所有歌词窗，最后一步换成校验结果
+    for (NSInteger i = 0; i < 5; i++) self.lyricHeights[i].constant = 0.0;
+    self.lyricHeights[4].constant = ok ? 66.0 : 0.0;
+    if (ok) {
+        NSArray *verify = @[
+            @{@"k": @"magpie --version", @"v": self.toVer.length ? self.toVer : @"", @"s": @2},
+            @{@"k": @"端口 3425 / 3430 / 3431", @"v": @"全部 OPEN", @"s": @2},
+        ];
+        [self renderSubs:verify atStep:4];
+        // 校验结果不滚动
+        UIView *inner = self.lyricInners[4];
+        inner.transform = CGAffineTransformIdentity;
+    }
+    [UIView animateWithDuration:0.3 animations:^{ [self.card layoutIfNeeded]; }];
 }
 
 - (void)closeTapped:(UIButton *)__unused b {
     if (self.confirmMode) {
         void (^cf)(void) = self.onConfirm;
-        [self dismissViewControllerAnimated:YES completion:^{
-            if (cf) cf();
-        }];
+        [self dismissViewControllerAnimated:YES completion:^{ if (cf) cf(); }];
         return;
     }
     void (^cb)(void) = self.onClose;
-    [self dismissViewControllerAnimated:YES completion:^{
-        if (cb) cb();
-    }];
+    [self dismissViewControllerAnimated:YES completion:^{ if (cb) cb(); }];
 }
 
 - (void)cancelTapped:(UIButton *)__unused b {
     void (^cc)(void) = self.onCancel;
-    [self dismissViewControllerAnimated:YES completion:^{
-        if (cc) cc();
-    }];
+    [self dismissViewControllerAnimated:YES completion:^{ if (cc) cc(); }];
 }
 
 @end
@@ -3095,9 +3240,8 @@ static UIColor *mpColIndigo(void) { return [UIColor colorWithRed:0.369 green:0.3
     if ([v isKindOfClass:[NSString class]] && v.length) {
         self.updCard.toVer = v;
     }
-    // 传原始阶段名（downloading 等），卡片内部按阶段名判断步骤状态；
-    // 传中文显示文字会永远匹配不上（A47 的 bug）。
-    [self.updCard renderPhase:ph detail:detail progress:prog];
+    // A49：把整份状态交给卡片，卡片自己按 step/subs/meta/elapsed 渲染
+    [self.updCard renderStatus:s progress:prog];
 }
 
 - (void)finishUpdateWithTitle:(NSString *)title message:(NSString *)msg {

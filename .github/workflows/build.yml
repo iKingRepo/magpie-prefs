@@ -16,7 +16,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-13   # A54: macos-latest 池子排队 11 分钟，换 Intel 池
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
